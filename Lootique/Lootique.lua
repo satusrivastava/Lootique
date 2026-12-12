@@ -1,0 +1,3665 @@
+local _, addon = ...
+
+local api = addon.api
+local window, wishList, collections, activeCollection, activeSource
+local browseItems, browseSources = {}, {}
+local activeCategory
+local browsingSpec = false
+local activeSpecClass, activeSpec
+local specByClass = {}
+local allInstances = false
+local showingList = false
+local currentCharacter, viewedCharacter, customListID
+local focusedItem, crossClassFocus
+local hideSaved, switchingView = false, false
+local searchAll = true
+local searchByView = { browse = "", list = "" }
+local requested, itemDetails = {}, {}
+local requestQueue, queuedItems, requestPosition = {}, {}, 1
+local searchTicker, indexTicker, statTicker, refreshPending
+local statQueue, statQueued = {}, {}
+local searchGeneration, releaseGeneration = 0, 0
+local tooltipOwner
+local Refresh, JumpToSource, OpenNoteEditor, UpdateSidebar, ReadItemDetails, UpdateView, SwitchView
+local noteEditor, noteEntry, exportDialog, confirmDialog
+local recommendations = {}
+local stripes = setmetatable({}, { __mode = "k" })
+-- Tokens in the Browser: which are open (by place and token), and for each shown row, its token parent or its
+-- token details. The last two are rebuilt by every Refresh.
+local tokenView = { expanded = {}, children = {}, parentOf = {}, info = {}, focusOpened = {} }
+function tokenView.HasReward(tokenID, rewardID)
+    for _, id in ipairs(addon.GetTokenRewards and addon.GetTokenRewards(tokenID) or {}) do
+        if id == rewardID then return true end
+    end
+    return false
+end
+local theme = addon.theme
+local colors = theme.colors
+
+-- Window layout from the UI refresh design: header, navigation bar, filter row, sidebar and results, footer.
+local LAYOUT = {
+    WINDOW_WIDTH = 1180, WINDOW_HEIGHT = 830,
+    HEADER_HEIGHT = 60, NAV_HEIGHT = 40, FILTER_HEIGHT = 36, FOOTER_HEIGHT = 40,
+    MARGIN = 12, ROW_HEIGHT = 44, SIDEBAR_ROW_HEIGHT = 24, SOURCE_PANEL_WIDTH = 210,
+}
+-- Background work: stat reads per slice, list redraws while data loads, and releasing indexes after closing.
+local TIMING = {
+    STAT_SLICE_MS = 4, STAT_READS_PER_TICK = 16, REDRAW_SECONDS = 0.5, ROW_REDRAW_SECONDS = 0.15, ITEM_GIVE_UP_SECONDS = 15, RELEASE_AFTER_SECONDS = 300, SEARCH_DELAY = 0.25,
+}
+-- Boss headers in results, the Wish list header, and the By Class & Spec slot buttons.
+local HEIGHTS = { groupHeader = 30, listHeader = 84, slotStrip = 36 }
+local SIDEBAR_WIDTH = { gear = 168, browse = 210, list = 260 }
+local RECOMMENDATION_SORT_KEY = "recommendation"
+-- Slots where an armor type or a weapon type means something, for hiding filters that can't narrow a view.
+local ARMOR_SLOTS = { head = true, shoulder = true, chest = true, wrist = true, hand = true, waist = true, legs = true,
+    feet = true, offhand = true }
+local WEAPON_SLOTS = { mainhand = true, offhand = true, ranged = true }
+local PICK_OPTIONS = { 5, 8, 12, 20 }
+local DEFAULT_PICKS = 8
+local SEPARATOR = " \194\183 "
+local listProgressOptions = {
+    { key = "all", label = "All" }, { key = "needed", label = "Needed" }, { key = "acquired", label = "Acquired" },
+}
+-- Window scales offered in Settings. The window still shrinks to fit a small screen.
+local WINDOW_SCALES = { 0.8, 0.9, 1, 1.1, 1.2 }
+
+-- Column positions are set per view by LayoutColumns, measured from the left edge of a row.
+local columns = {
+    { key = "name", label = "Item" },
+    { key = "level", label = "iLvl", align = "CENTER", width = 34 },
+    { key = "source", label = "Source", width = 150 },
+    { key = "tags", label = "Tags", width = 120 },
+    { key = "notes", label = "Notes", width = 152 },
+}
+local columnByKey = {}
+for _, column in ipairs(columns) do columnByKey[column.key] = column end
+local sortByView = {}
+
+local BIND_ON_EQUIP = Enum and Enum.ItemBind and Enum.ItemBind.OnEquip or 2
+
+local function IsGlobalSearch()
+    return not showingList and searchAll and window and window.search and window.search:GetText():find("%S") ~= nil
+end
+
+-- By Class & Spec, the one recommended gear view.
+local function IsSpecView()
+    return not showingList and not IsGlobalSearch() and browsingSpec
+end
+
+local function DefaultSortKey()
+    return IsSpecView() and RECOMMENDATION_SORT_KEY or "level"
+end
+
+-- The logged-in character's own list is named after them, e.g. "Slashington's list".
+local function CharacterListName(name)
+    name = name or UnitName("player")
+    return name and name ~= "" and (name .. "'s list") or "Character list"
+end
+
+function addon.GetWindowScales()
+    return WINDOW_SCALES
+end
+
+function addon.GetWindowScale()
+    local scale = tonumber(addon.GetPreferences().windowScale)
+    for _, option in ipairs(WINDOW_SCALES) do
+        if option == scale then return scale end
+    end
+    return 1
+end
+
+-- The window's centre is saved in UIParent units, so it stays put when the scale changes.
+local function PlaceWindow()
+    local center = addon.GetPreferences().windowCenter
+    local scale = window:GetScale()
+    window:ClearAllPoints()
+    if type(center) == "table" and tonumber(center[1]) and tonumber(center[2]) then
+        window:SetPoint("CENTER", UIParent, "BOTTOMLEFT", center[1] / scale, center[2] / scale)
+    else
+        window:SetPoint("CENTER")
+    end
+end
+
+local function SaveWindowPosition()
+    local x, y = window:GetCenter()
+    if x and y then
+        local scale = window:GetScale()
+        addon.GetPreferences().windowCenter = { x * scale, y * scale }
+    end
+end
+
+-- The chosen scale, shrunk further only when the screen is too small for the whole window.
+local function FitWindow(force)
+    local fit = math.min((UIParent:GetWidth() - 24) / LAYOUT.WINDOW_WIDTH, (UIParent:GetHeight() - 24) / LAYOUT.WINDOW_HEIGHT)
+    local scale = math.max(0.35, math.min(addon.GetWindowScale(), fit))
+    if force or math.abs(window:GetScale() - scale) > 0.001 then
+        window:SetScale(scale)
+        PlaceWindow()
+    end
+end
+
+function addon.SetWindowScale(scale)
+    addon.GetPreferences().windowScale = scale ~= 1 and scale or nil
+    if window then FitWindow(true) end
+end
+
+function addon.ResetWindowPosition()
+    addon.GetPreferences().windowCenter = nil
+    if window then PlaceWindow() end
+end
+
+local function CurrentSort()
+    local view
+    if showingList then
+        view = "list"
+    elseif IsGlobalSearch() then
+        view = "search"
+    elseif IsSpecView() then
+        view = "spec"
+    else
+        view = activeCategory or "catalog"
+    end
+    if not sortByView[view] then sortByView[view] = { key = DefaultSortKey(), ascending = false } end
+    return sortByView[view]
+end
+
+local GetCharacterData, GetRoster = addon.GetCharacterData, addon.GetRoster
+
+local function IsSavedItem(itemID, entry)
+    return type(itemID) == "number" and itemID > 0
+        and type(entry) == "table" and entry.id == itemID and type(entry.source) == "string"
+end
+
+local function ViewedProfile()
+    local profile = viewedCharacter and GetRoster()[viewedCharacter]
+    return type(profile) == "table" and type(profile.items) == "table" and profile or nil
+end
+
+local function ActiveCustomList()
+    return customListID and addon.GetCustomList(customListID) or nil
+end
+
+local function DestinationItems()
+    local custom = ActiveCustomList()
+    return custom and custom.items or wishList
+end
+
+local function CanSaveItem(item)
+    if ActiveCustomList() or item.isTrash or item.hasTrashSource or item.isBoE then return true end
+    if addon.IsSetVisible(item) and addon.GetInventoryInfo(item.id).usable then return true end
+    local details = ReadItemDetails(item.id)
+    return details and details.bindType == BIND_ON_EQUIP
+end
+
+local classTokensByName = {}
+for _, names in ipairs({ LOCALIZED_CLASS_NAMES_MALE or {}, LOCALIZED_CLASS_NAMES_FEMALE or {} }) do
+    for token, name in pairs(names) do classTokensByName[name] = token end
+end
+
+local function SavedClassToken(profile)
+    if profile.classToken then return profile.classToken end
+    if type(profile.class) == "string" then return classTokensByName[profile.class] or profile.class:upper() end
+end
+
+function addon.GetPreferences()
+    local data = GetCharacterData()
+    if type(data.settings) ~= "table" then data.settings = {} end
+    return data.settings
+end
+
+-- Your own spec for BiS notes: the one picked in By Class & Spec for your class, else your saved role.
+local function OwnSpec(classToken, preferences)
+    local spec = preferences.slotSpecKey and addon.GetSpecByKey(preferences.slotSpecKey)
+    if spec and spec.classToken == classToken then return spec end
+    if not preferences.pveRole then return end
+    local class = addon.GetSpecClass(classToken)
+    for _, tree in ipairs(class and class.specs or {}) do
+        if tree.bisRole == preferences.pveRole then return tree end
+    end
+end
+
+-- Footer tickbox: catalogs and search show only gear the browsed class can use. On unless unticked.
+local function ClassGearOnly()
+    return addon.GetPreferences().classGearOnly ~= false
+end
+
+-- How many recommendations By Class & Spec shows per slot.
+local function PicksPerSlot()
+    local picks = tonumber(addon.GetPreferences().picksPerSlot)
+    for _, option in ipairs(PICK_OPTIONS) do
+        if option == picks then return picks end
+    end
+    return DEFAULT_PICKS
+end
+
+local function GetListFilters()
+    local preferences = addon.GetPreferences()
+    if type(preferences.listFilters) ~= "table" then preferences.listFilters = {} end
+    local filters = preferences.listFilters
+    if type(filters.rarity) == "table" and next(filters.rarity) then
+        -- 1.4 and earlier had a Rarity picker on the Wish list. The filter row's Quality filter replaces it.
+        local quality = addon.GetBrowserFilters("list").quality
+        if not next(quality) then
+            for rarity in pairs(filters.rarity) do quality[rarity] = true end
+        end
+    end
+    filters.rarity = nil
+    -- 0.10.27 and earlier also had a Hide acquired tickbox, which did what Needed does.
+    if filters.hideAcquired == true and not filters.progress then filters.progress = "needed" end
+    filters.hideAcquired = nil
+    if filters.progress ~= "needed" and filters.progress ~= "acquired" then filters.progress = nil end
+    return filters
+end
+
+local function MatchesProgress(item, listFilters)
+    if not listFilters or not listFilters.progress then return true end
+    local acquired = item.acquired == true
+    return acquired == (listFilters.progress == "acquired")
+end
+
+local function LoadCollectionItems()
+    if allInstances and collections then
+        local items, message = addon.GetAllInstanceItems(activeCategory, collections, true)
+        browseItems, browseSources = items, {}
+        window.lootError = message
+        return
+    end
+    if not activeCollection then
+        browseItems, browseSources = {}, {}
+        return
+    end
+    local items, sources, message = addon.GetCollectionItems(activeCollection, true)
+    browseItems, browseSources = items or {}, sources or {}
+    window.lootError = message
+end
+
+local function ClearFocusedItem()
+    focusedItem, crossClassFocus = nil, nil
+    tokenView.focusOpened = {}
+end
+
+local function LoadCollections()
+    local key = activeCollection and activeCollection.key or activeCategory.default
+    collections, window.lootError = addon.GetCollections(activeCategory)
+    if allInstances then
+        LoadCollectionItems()
+        return
+    end
+    activeCollection = nil
+    for _, collection in ipairs(collections or {}) do
+        if collection.key == key then
+            activeCollection = collection
+            break
+        end
+    end
+    if not activeCollection then activeSource = nil end
+    -- Dungeons and quests open on the first one that suits the player's level.
+    if not activeCollection and (activeCategory.kind == "dungeons" or activeCategory.byLevel) then
+        local level = UnitLevel("player") or 1
+        for _, collection in ipairs(collections or {}) do
+            local low = collection.startLevel or collection.minLevel
+            if low and collection.maxLevel and level >= low and level <= collection.maxLevel then
+                activeCollection = collection
+                break
+            end
+        end
+    end
+    activeCollection = activeCollection or (collections and collections[1])
+    LoadCollectionItems()
+end
+
+-- An item the server never answers for is given up on after a while, so its row stops saying "Loading...".
+-- One shared timer checks every waiting item, rather than a timer per item.
+local requestedAt, giveUpPending = {}, false
+local function GiveUpOnSlowItems()
+    giveUpPending = false
+    local now, waiting, gaveUp = GetTime(), false, false
+    for itemID, at in pairs(requestedAt) do
+        if requested[itemID] ~= "pending" then
+            requestedAt[itemID] = nil
+        elseif now - at >= TIMING.ITEM_GIVE_UP_SECONDS then
+            requested[itemID], requestedAt[itemID], gaveUp = "failed", nil, true
+        else
+            waiting = true
+        end
+    end
+    if gaveUp and window and window:IsShown() and window.refresh then window.refresh(true) end
+    if waiting then
+        giveUpPending = true
+        C_Timer.After(TIMING.ITEM_GIVE_UP_SECONDS / 2, GiveUpOnSlowItems)
+    end
+end
+
+local function RequestItem(itemID)
+    if requested[itemID] == nil and not api.IsItemDataCachedByID(itemID) then
+        requested[itemID] = "pending"
+        requestedAt[itemID] = GetTime()
+        api.RequestLoadItemDataByID(itemID)
+        if not giveUpPending then
+            giveUpPending = true
+            C_Timer.After(TIMING.ITEM_GIVE_UP_SECONDS, GiveUpOnSlowItems)
+        end
+    end
+end
+
+ReadItemDetails = function(itemID)
+    if itemDetails[itemID] == nil and api.IsItemDataCachedByID(itemID) then
+        local name, _, quality, level, minLevel, itemType, subType, _, _, icon, _, _, _, bindType = api.GetItemInfo(itemID)
+        if name then
+            itemDetails[itemID] = {
+                name = name, sortName = name:lower(), quality = quality, level = level, icon = icon, bindType = bindType,
+                itemType = itemType, subType = subType, minLevel = tonumber(minLevel),
+            }
+        end
+    end
+    return itemDetails[itemID]
+end
+
+local function SearchText()
+    return window.search:GetText():match("^%s*(.-)%s*$"):lower()
+end
+
+local function CollectionName(entry)
+    if type(entry.collection) == "string" then return entry.collection end
+    return type(entry.raid) == "string" and entry.raid or ""
+end
+
+local function CurrentItems()
+    if showingList then
+        local items = {}
+        local profile = ViewedProfile() or ActiveCustomList()
+        for id, entry in pairs(profile and profile.items or wishList) do
+            if IsSavedItem(id, entry) and (profile or entry.isTrash or entry.isBoE
+                or (addon.IsSetVisible(entry) and addon.GetInventoryInfo(id).usable)) then
+                items[#items + 1] = entry
+            end
+        end
+        return items
+    end
+    if IsGlobalSearch() then return addon.GetGlobalSearchItems() end
+    if IsSpecView() then return addon.GetIndexedSpecGear() end
+    return browseItems
+end
+
+-- Filters a view shows. A filter is hidden where the view already decides it: Location on catalog tabs (the
+-- sidebar picks the instance), Item type in By Class & Spec (always gear), Armor and Weapon when the picked
+-- slots have no armor or weapon types, and every gear filter once Item type excludes gear.
+local function VisibleFilters()
+    local visible = { locations = true, types = true, slots = true, armor = true, weapon = true, quality = true, stats = true }
+    local specView = IsSpecView()
+    if not showingList and not IsGlobalSearch() and not specView then visible.locations = false end
+    -- By Class & Spec is always gear, and picks slots with the buttons under the filter row instead of the Slot dropdown.
+    if specView then visible.types, visible.slots = false, "buttons" end
+    local selected = addon.GetBrowserFilters()
+    if visible.types and next(selected.types) and not selected.types.gear then
+        visible.slots, visible.armor, visible.weapon, visible.stats = false, false, false, false
+    end
+    if visible.slots and next(selected.slots) then
+        local armor, weapon = false, false
+        for key in pairs(selected.slots) do
+            armor = armor or ARMOR_SLOTS[key] == true
+            weapon = weapon or WEAPON_SLOTS[key] == true
+        end
+        visible.armor, visible.weapon = visible.armor and armor, visible.weapon and weapon
+    end
+    return visible
+end
+
+-- The filter selections that apply to the current view.
+local function SharedFilters()
+    return addon.EffectiveBrowserFilters(addon.GetBrowserFilters(), VisibleFilters())
+end
+
+local function ViewFilters()
+    local profile = showingList and (ViewedProfile() or ActiveCustomList())
+    local gearView = IsSpecView()
+    local _, classToken = UnitClass("player")
+    -- By Class & Spec uses the class and spec picked in its sidebar. The Browse tabs and search always use
+    -- your own class; the class tickbox decides what they list.
+    local spec = gearView and activeSpec or nil
+    local viewClass = spec and spec.classToken or classToken
+    local dualWield
+    local shared = SharedFilters()
+    if spec then
+        -- The spec's own weapon setup: a one-hander counts for the off hand only for specs that dual wield, and a
+        -- slot the spec doesn't use (Off Hand for two-handers, Ammo for all but Hunters) is ignored if picked.
+        dualWield = addon.SpecDualWields(spec)
+        local unused
+        for key in pairs(shared.slots) do
+            if not addon.SpecUsesSlot(spec, key) then unused = true end
+        end
+        if unused then
+            local slots = {}
+            for key, value in pairs(shared.slots) do
+                if addon.SpecUsesSlot(spec, key) then slots[key] = value end
+            end
+            local copy = {}
+            for field, value in pairs(shared) do copy[field] = value end
+            copy.slots = slots
+            shared = copy
+        end
+    elseif profile then
+        dualWield = addon.CanDualWield(SavedClassToken(profile))
+    end
+    return {
+        shared = shared,
+        list = showingList and GetListFilters(),
+        gearView = gearView,
+        global = IsGlobalSearch(),
+        spec = spec,
+        classToken = viewClass,
+        -- Browse tabs and search: the class tickbox alone decides whether other classes' gear is listed.
+        anyClass = not ClassGearOnly(),
+        dualWield = dualWield,
+        -- Hunters hold a two-hander or two one-handers: each kind gets its own picks and its own section.
+        splitWeapons = spec ~= nil and addon.SpecSplitsWeapons(spec),
+        destination = DestinationItems(),
+    }
+end
+
+-- Whether your class can use an item, for the Browse tabs and search.
+local function UsableInView(item, inventory, filters)
+    if filters.anyClass then return true end
+    if not inventory.slots then
+        -- Tier tokens and other class-marked items: show only the ones your class can turn in or use.
+        local _, classToken = UnitClass("player")
+        local restriction = addon.GetClassRestriction(item.id)
+        if restriction and addon.classBits[classToken] and bit.band(restriction, addon.classBits[classToken]) == 0 then
+            return false
+        end
+        return addon.IsSetVisible(item, classToken)
+    end
+    return inventory.usable and addon.IsSetVisible(item)
+end
+
+local function FilterCandidate(item, filters, forDisplay)
+    local inventory = addon.GetInventoryInfo(item.id)
+    if filters.list then
+        -- The Wish list's own filter row, plus All / Needed / Acquired.
+        if not MatchesProgress(item, filters.list) then return nil end
+        return addon.FilterBrowserItem(item, inventory, filters.shared, forDisplay, filters.dualWield)
+    end
+    -- Items this client doesn't have, or that the server never sends, would sit on "Loading..." forever:
+    -- the Browser leaves them out. (A wish list keeps them, named by number, so they can be removed.)
+    if inventory.exists == false or requested[item.id] == "failed" then return nil end
+    -- The item a wish list row jumped to always shows, and so does the token it comes from.
+    local focused = focusedItem ~= nil and (focusedItem == item.id or tokenView.HasReward(item.id, focusedItem))
+    if (not filters.global and activeSource and activeSource ~= item.sourceIndex)
+        or (hideSaved and filters.destination[item.id] and not focused) then return nil end
+
+    if filters.gearView then
+        if not inventory.slot or not addon.IsRecommendationSlot(inventory.slot.key)
+            or not addon.IsPermanentGear(item.id)
+            or not addon.CanClassUseGear(item, inventory, filters.classToken) then return nil end
+    elseif not (crossClassFocus and focused) and not UsableInView(item, inventory, filters) then
+        -- "Class equippable only" means exactly that: trash drops and Bind on Equip items the class can't wear
+        -- are hidden too. Untick it to see them.
+        return nil
+    end
+    if focused then return item end
+    return addon.FilterBrowserItem(item, inventory, filters.shared, forDisplay, filters.dualWield)
+end
+
+local function Includes(text, search)
+    return text and text:lower():find(search, 1, true)
+end
+
+local function NoteContext()
+    local profile = showingList and (ViewedProfile() or ActiveCustomList())
+    if profile then
+        local spec = profile.specKey and addon.GetSpecByKey(profile.specKey)
+        return SavedClassToken(profile), profile.pveRole, spec
+    end
+    if IsSpecView() and activeSpec then
+        return activeSpec.classToken, activeSpec.bisRole, activeSpec
+    end
+    -- The Browse tabs and search: badges follow your own spec.
+    local settings = addon.GetPreferences()
+    local _, classToken = UnitClass("player")
+    return classToken, settings.pveRole, OwnSpec(classToken, settings)
+end
+
+local function GearRankTag(item, classToken, role)
+    if not classToken or not addon.GetInventoryInfo(item.id).slots then return end
+    -- Settings can hide stamps everywhere but By Class & Spec, where the stamps are the point of the page.
+    if addon.GetPreferences().guideStamps == false and not IsSpecView() then return end
+    -- The third value: the guide ranks it below BiS but it is one of the spec's best for PvP.
+    return addon.GetGearStamp(item.id, classToken, role)
+end
+
+-- "BiS for PvP", the note for a PvP pick the guide ranks below BiS. Gear that is one of the spec's best for PvP
+-- needs no "Good for PvP" note as well.
+local PVP_PICK_NOTE = "BiS for PvP"
+
+local function ItemTags(item)
+    local classToken, role, spec = NoteContext()
+    return addon.GetStatTags(item.id, classToken, role, spec and spec.role)
+end
+
+local function MatchesTags(item, search, exactTag)
+    for _, tag in ipairs(ItemTags(item)) do
+        if exactTag then
+            if addon.TagMatchesCode(tag, exactTag) then return true end
+        else
+            local short, full = addon.GetTagName(tag)
+            if Includes(tag, search) or Includes(short, search) or Includes(full, search) then return true end
+        end
+    end
+    return false
+end
+
+-- Mage and Warlock gear for one school of spells: "for Fire" after the guide's stamp ("BiS for Fire"), or
+-- "Fire spells only" for gear the guide doesn't rank. A guide note that only names the school ("Frost",
+-- "Fire build") gives way to it.
+local noteCell = {}
+function noteCell.SchoolNote(item, classToken, tag, detail)
+    local school = addon.GetPreferences().schoolNotes ~= false and addon.GetInventoryInfo(item.id).slots
+        and addon.GetSpellSchool(item.id, classToken)
+    if not school then return nil, detail end
+    if detail == school or detail == school .. " build" then detail = nil end
+    return tag and ("for " .. school) or (school .. " spells only"), detail
+end
+
+-- Who a stamp is for, as "for DPS" or "for Fury Warrior": the note a stamp gets when it has none of its own.
+function noteCell.StampOwner(classToken, role, spec, item, tag)
+    if not (spec and spec.classToken == classToken) then spec = addon.GetGuideSpecFor(classToken, role) end
+    local audience = addon.GetStampAudience(item, spec, tag)
+    return audience and ("for " .. audience)
+end
+
+-- Stamps show in By Class & Spec, and elsewhere unless Settings hides them; the Notes column keeps a lane for them.
+function noteCell.StampsShown()
+    return IsSpecView() or addon.GetPreferences().guideStamps ~= false
+end
+
+local function NoteText(item)
+    local classToken, role, spec = NoteContext()
+    local tag, detail, pvpPick = GearRankTag(item, classToken, role)
+    local school
+    school, detail = noteCell.SchoolNote(item, classToken, tag, detail)
+    local text = tag or ""
+    if school then text = text == "" and school or (text .. " " .. school) end
+    if detail and detail ~= "" and detail ~= tag then text = text == "" and detail or (text .. " · " .. detail) end
+    if pvpPick then text = text .. " · " .. PVP_PICK_NOTE end
+    if type(item.note) == "string" and item.note ~= "" and item.note ~= text then
+        text = text == "" and item.note or (text .. " · " .. item.note)
+    elseif text == "" and item.questReward then
+        text = item.questReward.quest
+    end
+    local pvp = not pvpPick and tag ~= addon.pvpStampTag and addon.GetPreferences().pvpNotes ~= false
+        and addon.GetPvpNote(item, classToken, spec)
+    if pvp then text = text == "" and pvp or (text .. " · " .. pvp) end
+    return text
+end
+
+local function MatchesReward(item, search)
+    local reward = item.questReward
+    return reward and (Includes(reward.quest, search) or Includes(reward.token, search))
+end
+
+local function MatchesDropGroup(item, search)
+    local group = addon.GetDropGroup(item)
+    return group and (Includes(group.heading, search) or Includes(group.sourceText, search))
+end
+
+local function MatchesQuery(item, details, search, searchID)
+    if search == "" then return true end
+    if searchID then return item.id == searchID end
+    local inventory = addon.GetInventoryInfo(item.id)
+    if (details and details.sortName:find(search, 1, true))
+        or Includes(item.source, search) or Includes(item.legacyName, search) or Includes(CollectionName(item), search)
+        or Includes(item.category, search) or MatchesReward(item, search) or (type(item.note) == "string" and Includes(item.note, search))
+        or MatchesDropGroup(item, search)
+        or Includes(inventory.label, search) then return true end
+    for _, source in ipairs(item.sources or {}) do
+        if Includes(source.source, search) or Includes(source.legacyName, search)
+            or Includes(source.category, search) or Includes(CollectionName(source), search)
+            or MatchesReward(source, search) then return true end
+    end
+    return false
+end
+
+local function SortValue(item, field)
+    if field == RECOMMENDATION_SORT_KEY then
+        local recommendation = recommendations[item.id]
+        return recommendation and recommendation.score
+    elseif field == "source" then
+        return (CollectionName(item) .. "\n" .. item.source):lower()
+    elseif field == "slot" then
+        local slot = addon.GetInventoryInfo(item.id).slot
+        return slot and slot.order
+    elseif field == "notes" then
+        return NoteText(item):lower()
+    elseif field == "tags" then
+        return table.concat(ItemTags(item), " ")
+    end
+    local details = ReadItemDetails(item.id)
+    if details then return field == "name" and details.sortName or details.level end
+end
+
+local function StopSearchLoading()
+    if searchTicker then
+        searchTicker:Cancel()
+        searchTicker = nil
+    end
+    requestQueue, queuedItems, requestPosition = {}, {}, 1
+end
+
+local function NeedsItemMetadata(sort, search, searchID, statFilter, qualityFilter)
+    return IsGlobalSearch() or statFilter or qualityFilter or sort == "name" or sort == "level" or sort == "notes"
+        or sort == "tags"
+        or (not showingList and activeCategory ~= nil) or (search ~= "" and not searchID)
+end
+
+local function QueueItemLoading()
+    local search = SearchText()
+    local searchID = search:match("^%d+$") and tonumber(search)
+    local sort = CurrentSort().key
+    local filters = ViewFilters()
+    local needsStats = filters.gearView or addon.HasStatFilters(filters.shared)
+    local qualityFilter = addon.HasQualityFilter(filters.shared)
+    if not NeedsItemMetadata(sort, search, searchID, needsStats, qualityFilter) then return end
+
+    for _, item in ipairs(CurrentItems()) do
+        if (not searchID or item.id == searchID) and not queuedItems[item.id] and not requested[item.id]
+            and FilterCandidate(item, filters, false)
+            and not ReadItemDetails(item.id) then
+            queuedItems[item.id] = true
+            requestQueue[#requestQueue + 1] = item.id
+        end
+    end
+    if searchTicker or requestPosition > #requestQueue then return end
+
+    searchTicker = C_Timer.NewTicker(0.15, function(ticker)
+        for index = requestPosition, math.min(requestPosition + 7, #requestQueue) do
+            RequestItem(requestQueue[index])
+        end
+        requestPosition = requestPosition + 8
+        if requestPosition > #requestQueue then
+            ticker:Cancel()
+            searchTicker = nil
+        end
+    end)
+end
+
+local function StopGearScan()
+    if indexTicker then
+        indexTicker:Cancel()
+        indexTicker = nil
+    end
+end
+
+-- Stats are read a few milliseconds at a time between frames (STAT_SLICE_MS), and the list redraws at
+-- most twice a second while they load, instead of rebuilding after every small batch.
+
+local function StopStatWarmup()
+    if statTicker then
+        statTicker:Cancel()
+        statTicker = nil
+    end
+    statQueue, statQueued = {}, {}
+end
+
+local function QueueStatRead(itemID)
+    if not statQueued[itemID] then
+        statQueued[itemID] = true
+        statQueue[#statQueue + 1] = itemID
+    end
+end
+
+local function StartStatWarmup()
+    if statTicker or #statQueue == 0 then return end
+    local position, lastRedraw = 1, GetTime()
+    statTicker = C_Timer.NewTicker(0.05, function(ticker)
+        local started = debugprofilestop and debugprofilestop()
+        local reads = 0
+        while position <= #statQueue do
+            addon.GetItemStatFlags(statQueue[position], true)
+            position = position + 1
+            reads = reads + 1
+            if started and debugprofilestop() - started >= TIMING.STAT_SLICE_MS then break end
+            if not started and reads >= TIMING.STAT_READS_PER_TICK then break end
+        end
+        local done = position > #statQueue
+        if done then
+            ticker:Cancel()
+            statTicker = nil
+            statQueue, statQueued = {}, {}
+        end
+        local now = GetTime()
+        if done or now - lastRedraw >= TIMING.REDRAW_SECONDS then
+            lastRedraw = now
+            if window:IsShown() then Refresh(true) end
+        end
+    end)
+end
+
+local function ActiveIndex()
+    if IsGlobalSearch() then return addon.GetGlobalSearchItems, addon.IndexGlobalSearchStep end
+    if IsSpecView() then return addon.GetIndexedSpecGear, addon.IndexGearStep end
+end
+
+local function StartGearScan()
+    local readIndex = ActiveIndex()
+    if not readIndex then
+        StopGearScan()
+        return
+    end
+    local _, state = readIndex()
+    if indexTicker or (state and state.done) then return end
+    -- Index a few catalogs every 0.1 seconds, but rebuild the visible list at most twice a second.
+    local lastRefresh = 0
+    indexTicker = C_Timer.NewTicker(0.1, function()
+        local read, step = ActiveIndex()
+        if not read then StopGearScan(); return end
+        step()
+        local _, progress = read()
+        local done = progress and progress.done
+        if done then StopGearScan() end
+        local now = GetTime()
+        if done or now - lastRefresh >= TIMING.REDRAW_SECONDS then
+            lastRefresh = now
+            Refresh(true)
+            QueueItemLoading()
+        end
+    end)
+end
+
+-- A search waits for a short pause in typing. Anything that changes the view itself cancels a pending one.
+local function CancelPendingSearch()
+    searchGeneration = searchGeneration + 1
+end
+
+-- Drops the search and gear indexes and the parsed catalogs. They are rebuilt the next time they're needed.
+local function ReleaseIndexes()
+    StopSearchLoading()
+    StopGearScan()
+    StopStatWarmup()
+    browseItems, browseSources = {}, {}
+    collections = nil
+    recommendations = {}
+    addon.ClearCatalogCache()
+    addon.ClearGearIndex()
+    addon.ClearBrowserFilterCache()
+end
+
+-- A closed window gives its indexes back after a few minutes. Opening it again cancels this.
+local function ScheduleRelease()
+    releaseGeneration = releaseGeneration + 1
+    local generation = releaseGeneration
+    C_Timer.After(TIMING.RELEASE_AFTER_SECONDS, function()
+        if generation == releaseGeneration and window and not window:IsShown() then ReleaseIndexes() end
+    end)
+end
+
+-- The filter row sits under the navigation bar in the Browser and under the header on the Wish list.
+local function FilterRowTop()
+    return showingList and LAYOUT.HEADER_HEIGHT or (LAYOUT.HEADER_HEIGHT + LAYOUT.NAV_HEIGHT)
+end
+
+-- Filter row, left to right: the guide stage (By Class & Spec), then the filters this view uses, broadest first.
+local function LayoutFilterRow()
+    local rowTop = FilterRowTop()
+    window.filterRow:ClearAllPoints()
+    window.filterRow:SetPoint("TOPLEFT", 2, -rowTop)
+    window.filterRow:SetPoint("TOPRIGHT", -2, -rowTop)
+    local filterY = -(rowTop + 6)
+    local x = LAYOUT.MARGIN
+    -- The guide stage (pre-raid to Naxxramas). By Class & Spec is PvE only; PvP shows up as item notes.
+    local showStage = IsSpecView()
+    window.stageToggle:SetShown(showStage)
+    window.stageToggle:SetSelected(addon.GetBisStage())
+    if showStage then
+        window.stageToggle:ClearAllPoints()
+        window.stageToggle:SetPoint("TOPLEFT", x, filterY)
+        x = x + window.stageToggle:GetWidth() + 10
+    end
+    local visible = VisibleFilters()
+    window.filterBar:Layout(visible, x, filterY, LAYOUT.WINDOW_WIDTH - LAYOUT.MARGIN)
+    window.filterBar:UpdateLabels(false, visible)
+    window.slotStrip:Update(IsSpecView())
+end
+
+local function ChangeFilters()
+    if switchingView then return end
+    StopSearchLoading()
+    LayoutFilterRow()
+    Refresh()
+    QueueItemLoading()
+end
+
+function addon.SetHideSaved(checked)
+    hideSaved = not not checked
+    addon.GetPreferences().hideSaved = hideSaved
+    if window then
+        window.hideSaved:SetChecked(hideSaved)
+        if window:IsShown() then ChangeFilters() end
+    end
+end
+
+local function HideTooltip()
+    if tooltipOwner and GameTooltip:IsOwned(tooltipOwner) then
+        GameTooltip:Hide()
+    end
+    tooltipOwner = nil
+end
+
+local function HandleItemModifiers(entry)
+    local preview = IsModifiedClick("DRESSUP")
+    if not preview and not IsModifiedClick("CHATLINK") then return false end
+
+    local _, link = api.GetItemInfo(entry.id)
+    if preview then
+        HideTooltip()
+        DressUpItemLink(link or ("item:" .. entry.id))
+    elseif not link then
+        RequestItem(entry.id)
+        UIErrorsFrame:AddMessage("Item link is still loading. Try again in a moment.", 1, 0.82, 0)
+    elseif ChatFrameUtil and ChatFrameUtil.LinkItem then
+        ChatFrameUtil.LinkItem(entry.id, link)
+    elseif not HandleModifiedItemClick(link) then
+        local openChat = ChatFrameUtil and ChatFrameUtil.OpenChat or ChatFrame_OpenChat
+        if openChat then openChat(link) end
+    end
+    return true
+end
+
+-- Results layout ---------------------------------------------------------------------------------
+
+local layoutVersion = 0
+local SwitchList
+
+-- The right-hand panel lists the bosses or sources of the open dungeon, raid or catalog.
+local function ShowsSourcePanel()
+    return not showingList and not IsGlobalSearch() and not IsSpecView() and activeCollection ~= nil and not allInstances
+end
+
+-- With no boss or source picked, the results are grouped under a header for each one.
+local function IsGroupedCollection()
+    return ShowsSourcePanel() and activeSource == nil
+end
+
+local function AllSourcesLabel()
+    return activeCategory and activeCategory.kind and "All bosses" or "All sources"
+end
+
+local function ShowsSidebar()
+    return showingList or not IsGlobalSearch()
+end
+
+local function SidebarWidth()
+    if showingList then return SIDEBAR_WIDTH.list end
+    if IsSpecView() then return SIDEBAR_WIDTH.gear end
+    return SIDEBAR_WIDTH.browse
+end
+
+local function BodyTop()
+    return -(FilterRowTop() + LAYOUT.FILTER_HEIGHT + (IsSpecView() and HEIGHTS.slotStrip or 0))
+end
+
+-- Columns are measured from the right edge: action button, notes, tags, source, item level.
+local function LayoutColumns(width)
+    local visible = { level = true, source = not ShowsSourcePanel(), tags = true, notes = true }
+    local right = width - 6 - 30 - 12
+    for _, key in ipairs({ "notes", "tags", "source", "level" }) do
+        local column = columnByKey[key]
+        column.shown = visible[key]
+        if column.shown then
+            local columnWidth = column.width
+            -- By Class & Spec has no boss panel, so its spare width goes to Notes rather than Item.
+            if key == "notes" and IsSpecView() then columnWidth = columnWidth + 52 end
+            column.right = right
+            column.left = right - columnWidth
+            right = column.left - 10
+        end
+    end
+    local name = columnByKey.name
+    name.shown, name.left, name.right = true, showingList and 42 or 6, right
+    layoutVersion = layoutVersion + 1
+end
+
+-- Rows ---------------------------------------------------------------------------------------------
+
+local function HideRowTooltip(row)
+    if tooltipOwner and (tooltipOwner == row or tooltipOwner == row.sourceButton or tooltipOwner == row.noteButton
+        or tooltipOwner == row.tagButton or tooltipOwner == row.acquired or tooltipOwner == row.action) then
+        HideTooltip()
+    end
+end
+
+local function OwnTooltip(owner)
+    tooltipOwner = owner
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+end
+
+-- Badge text and note text for the Notes column. The badge appears only on items with a BiS note.
+local function NoteParts(item)
+    local classToken, role, spec = NoteContext()
+    local tag, detail, pvpPick = GearRankTag(item, classToken, role)
+    local rewards = not tag and tokenView.children[item]
+    if rewards then
+        -- A token shows its best reward's stamp for your spec, and that reward's name.
+        local order, best = { BiS = 1, Great = 2, Good = 3, Okay = 4, ["BiS-PvP"] = 5 }, nil
+        for _, child in ipairs(rewards) do
+            local childTag = GearRankTag(child, classToken, role)
+            if childTag and (not tag or (order[childTag] or 9) < (order[tag] or 9)) then tag, best = childTag, child end
+        end
+        local details = best and ReadItemDetails(best.id)
+        if best and not details then RequestItem(best.id) end
+        detail = details and details.name or nil
+    end
+    local parts = {}
+    local school, owner
+    school, detail = noteCell.SchoolNote(item, classToken, tag, detail)
+    -- "for Fire" after a stamp is red ink, like the stamp.
+    if school and tag then school = theme.ColorCode(colors.ink) .. school .. "|r" end
+    parts[#parts + 1] = school
+    if detail and detail ~= "" and detail ~= tag then parts[#parts + 1] = detail end
+    if pvpPick then parts[#parts + 1] = PVP_PICK_NOTE end
+    if type(item.note) == "string" and item.note ~= "" then
+        parts[#parts + 1] = item.note
+    elseif not tag and item.questReward then
+        parts[#parts + 1] = item.questReward.quest
+    end
+    if not pvpPick and tag ~= addon.pvpStampTag and addon.GetPreferences().pvpNotes ~= false then
+        parts[#parts + 1] = addon.GetPvpNote(item, classToken, spec)
+    end
+    -- A stamp with nothing to say says who it's for, so no stamp sits beside blank parchment: "Good for DPS" when
+    -- another spec of the group picks it too, "Good for Fury Warrior" when it's Fury's own pick.
+    if tag and #parts == 0 then
+        owner = noteCell.StampOwner(classToken, role, spec, item, tag)
+        if owner then parts[1] = theme.ColorCode(colors.ink) .. owner .. "|r" end
+    end
+    return tag, table.concat(parts, SEPARATOR), owner
+end
+
+-- Tags are plain ink words joined by dots ("INT · MP5 · SPI"), left aligned and wrapping to two lines at most.
+-- Each is tinted by family: caster blue, physical red, tank brown. The dot keeps to its word, so a wrapped
+-- line never starts with one.
+-- Lines are broken here rather than by the client: each tag stays whole, a dot only ever sits between two tags
+-- on the same line, and when even two lines can't hold them all, the last line ends with "+N" (the hover lists
+-- every tag). Tag widths are measured once per name with a hidden font string.
+local function TagWidth(text)
+    local widths = window.tagWidths
+    if not widths then
+        widths = {}
+        window.tagWidths = widths
+        window.tagMeasure = window:CreateFontString(nil, "OVERLAY")
+        window.tagMeasure:SetFontObject(theme.fonts.Small)
+        window.tagMeasure:Hide()
+    end
+    if not widths[text] then
+        window.tagMeasure:SetText(text)
+        widths[text] = math.ceil(window.tagMeasure:GetStringWidth())
+    end
+    return widths[text]
+end
+
+local function SetTags(row, tags)
+    local maxWidth = columnByKey.tags.right - columnByKey.tags.left - 2
+    local dotWidth = TagWidth("\194\160\194\183\194\160")
+    local lines, widths, placed = { {}, {} }, { 0, 0 }, 0
+    local current = 1
+    for _, tag in ipairs(tags) do
+        local name = addon.GetTagName(tag):gsub(" ", "\194\160")
+        local tagWidth = TagWidth(name)
+        local line = lines[current]
+        if #line > 0 and widths[current] + dotWidth + tagWidth > maxWidth then
+            if current == 2 then break end
+            current = 2
+            line = lines[2]
+        end
+        widths[current] = widths[current] + (#line > 0 and dotWidth or 0) + tagWidth
+        line[#line + 1] = { text = (theme.tagColors[tag] or theme.tagColors.default) .. name .. "|r", width = tagWidth }
+        placed = placed + 1
+    end
+    -- Out of room: the second line ends with "+N", giving up tags from its end until that fits.
+    local left = #tags - placed
+    if left > 0 then
+        local line = lines[2]
+        while #line > 1 and widths[2] + TagWidth("\194\160+" .. left) > maxWidth do
+            local last = table.remove(line)
+            widths[2] = widths[2] - last.width - dotWidth
+            left = left + 1
+        end
+    end
+    local dot = "\194\160" .. theme.tagColors.dot .. "\194\183|r\194\160"
+    local text = {}
+    for index, line in ipairs(lines) do
+        local parts = {}
+        for _, part in ipairs(line) do parts[#parts + 1] = part.text end
+        text[index] = table.concat(parts, dot)
+    end
+    if left > 0 then text[2] = text[2] .. "\194\160" .. theme.tagColors.default .. "+" .. left .. "|r" end
+    -- One line sits in the middle of the cell; two lines sit just above and below it.
+    local lineCount = text[2] ~= "" and 2 or 1
+    if row.tagLineCount ~= lineCount then
+        row.tagLineCount = lineCount
+        local y = lineCount == 2 and 1 or 0
+        local point = lineCount == 2 and "BOTTOM" or ""
+        row.tagText:ClearAllPoints()
+        row.tagText:SetPoint(point .. "LEFT", row.tagButton, "LEFT", 0, y)
+        row.tagText:SetPoint(point .. "RIGHT", row.tagButton, "RIGHT", 0, y)
+    end
+    row.tagText:SetText(text[1])
+    row.tagText2:SetText(text[2])
+    -- Stats not ready yet: look again shortly, once for all visible rows.
+    local flags = row.item and addon.GetItemStatFlags(row.item.id, false)
+    if flags and flags.retryAt then
+        local due = flags.retryAt
+        if not window.tagRetryAt or due < window.tagRetryAt then
+            window.tagRetryAt = due
+            C_Timer.After(math.max(0.05, due - GetTime() + 0.02), function()
+                if window.tagRetryAt ~= due then return end
+                window.tagRetryAt = nil
+                if window:IsShown() and window.updateRow then window.scroll:ForEachFrame(window.updateRow) end
+            end)
+        end
+    end
+end
+
+local function UpdateRowItem(row)
+    local item = row.item
+    if not item then return end
+    local id = item.id
+    local details = ReadItemDetails(id)
+    if not details then RequestItem(id) end
+    local inventory = addon.GetInventoryInfo(id)
+    local quality = details and details.quality
+    if details then
+        row.name:SetTextColor(theme.QualityTextColor(quality))
+        row.name:SetText(details.name)
+    else
+        -- Still loading from the server: a quiet placeholder rather than a raw item number. An item the
+        -- server could not send says so, with its number, instead of loading forever.
+        theme.SetTextColor(row.name, colors.rowSecondary)
+        row.name:SetText((requested[id] == "failed" or inventory.exists == false)
+            and ("Item " .. id .. " (not available)") or "Loading\226\128\166")
+    end
+    row.iconBorder:SetColorTexture(theme.QualityBorderColor(quality))
+    local icon = details and details.icon or inventory.icon
+    row.icon:SetTexture(icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+    local subtext = inventory.label or ""
+    -- Non-gear says what it is: "Recipe · Engineering", "Quest", "Reagent".
+    if subtext == "" and details and details.itemType then
+        subtext = details.itemType
+        if details.subType and details.subType ~= "" and details.subType ~= details.itemType then
+            subtext = subtext .. SEPARATOR .. details.subType
+        end
+    end
+    -- Gear says whether it can go on the Auction House, and the level it needs when that's above yours.
+    if inventory.slots and details then
+        if details.bindType == BIND_ON_EQUIP then subtext = subtext .. SEPARATOR .. "BoE" end
+        local level = UnitLevel("player") or 0
+        if details.minLevel and details.minLevel > level and level > 0 then
+            subtext = subtext .. SEPARATOR .. "|cffb3241cReq " .. details.minLevel .. "|r"
+        end
+    end
+    -- A reward under its token needn't repeat the token's name; elsewhere it says which token it comes from.
+    if not tokenView.parentOf[item] then
+        local tokenName = item.questReward and item.questReward.token
+        if not tokenName and item.fromToken then
+            tokenName = api.GetItemInfo(item.fromToken)
+            if not tokenName then RequestItem(item.fromToken) end
+        end
+        if tokenName then subtext = (subtext ~= "" and (subtext .. SEPARATOR) or "") .. tokenName end
+    end
+    local token = tokenView.info[item]
+    if token then
+        subtext = token.open and "|TInterface\\Buttons\\UI-MinusButton-Up:12:12|t Hide rewards"
+            or ("|TInterface\\Buttons\\UI-PlusButton-Up:12:12|t Show %d %s"):format(token.count,
+                token.count == 1 and "reward" or "rewards")
+    end
+    row.subtext:SetText(subtext)
+    row.level:SetText(details and details.level or "-")
+
+    local hasGearNote = inventory.slots ~= nil
+    -- Tags show before the item has loaded: Lootique Data carries them for every gear item.
+    if columnByKey.tags.shown then SetTags(row, hasGearNote and ItemTags(item) or {}) end
+    local tag, note, owner = nil, "", nil
+    if details and (hasGearNote or token) then tag, note, owner = NoteParts(item) end
+    row.stampOwner = owner
+    -- A green arrow on the icon: your spec's guide ranks this above what you wear in that slot.
+    local upgrade = hasGearNote and tokenView.ShowsUpgrades() and addon.GetUpgradeOver(item.id)
+    if upgrade and not row.upgrade then
+        row.upgrade = row.iconFrame:CreateTexture(nil, "OVERLAY")
+        row.upgrade:SetSize(14, 13)
+        row.upgrade:SetPoint("TOPRIGHT", 3, 3)
+        row.upgrade:SetTexture("Interface\\Buttons\\UI-SortArrow")
+        row.upgrade:SetTexCoord(0, 0.5625, 1, 0)
+        row.upgrade:SetVertexColor(0.25, 1, 0.25)
+    end
+    if row.upgrade then row.upgrade:SetShown(upgrade ~= nil and upgrade ~= false) end
+    row.badge:SetShown(tag ~= nil)
+    if tag then row.badge:SetTag(tag) end
+    -- Stamps sit centred in a lane of their own, so every note starts at the same place, stamp or not.
+    local lane = noteCell.StampsShown() and theme.StampLaneWidth() or 0
+    row.badge:ClearAllPoints()
+    row.badge:SetPoint("CENTER", row.noteButton, "LEFT", lane / 2, 0)
+    row.notes:ClearAllPoints()
+    row.notes:SetPoint("LEFT", row.noteButton, "LEFT", lane > 0 and lane + 4 or 0, 0)
+    row.notes:SetPoint("RIGHT", row.noteButton, "RIGHT", 0, 0)
+    local editable = showingList and not viewedCharacter and hasGearNote
+    if note == "" and editable then
+        row.notes:SetText("Add note\226\128\166")
+        theme.SetTextColor(row.notes, colors.rowDivider)
+    else
+        row.notes:SetText(note)
+        theme.SetTextColor(row.notes, colors.rowSecondary)
+    end
+end
+
+local function AnchorColumn(region, key, row, y, height)
+    local column = columnByKey[key]
+    region:ClearAllPoints()
+    region:SetShown(column.shown)
+    if column.shown then
+        region:SetPoint("TOPLEFT", row, "TOPLEFT", column.left, y or 0)
+        region:SetSize(column.right - column.left, height or LAYOUT.ROW_HEIGHT)
+    end
+end
+
+local function LayoutRow(row)
+    -- A token's rewards sit indented under it, with a thin ink line down their left side.
+    local indent = row.item and tokenView.parentOf[row.item] and 24 or 0
+    if row.layoutVersion == layoutVersion and row.layoutIndent == indent then return end
+    row.layoutVersion, row.layoutIndent = layoutVersion, indent
+    local name = columnByKey.name
+    row.iconFrame:ClearAllPoints()
+    row.iconFrame:SetPoint("LEFT", row, "LEFT", name.left + indent, 0)
+    if indent > 0 and not row.branch then
+        row.branch = row.content:CreateTexture(nil, "ARTWORK")
+        row.branch:SetWidth(2)
+        theme.SetColor(row.branch, colors.ink, 0.45)
+    end
+    if row.branch then
+        row.branch:SetShown(indent > 0)
+        row.branch:ClearAllPoints()
+        row.branch:SetPoint("TOP", row, "TOPLEFT", name.left + 10, 0)
+        row.branch:SetPoint("BOTTOM", row, "BOTTOMLEFT", name.left + 10, 0)
+    end
+    row.name:ClearAllPoints()
+    row.name:SetPoint("TOPLEFT", row, "TOPLEFT", name.left + 46 + indent, -7)
+    row.name:SetPoint("RIGHT", row, "LEFT", name.right, 0)
+    row.subtext:ClearAllPoints()
+    -- Fixed second line, so a long name that is cut short can never push it into the next row.
+    row.subtext:SetPoint("TOPLEFT", row, "TOPLEFT", name.left + 46 + indent, -24)
+    row.subtext:SetPoint("RIGHT", row, "LEFT", name.right, 0)
+    AnchorColumn(row.levelFrame, "level", row)
+    AnchorColumn(row.sourceButton, "source", row)
+    AnchorColumn(row.tagButton, "tags", row)
+    AnchorColumn(row.noteButton, "notes", row)
+    local used = 0
+    for _, key in ipairs({ "level", "source", "tags", "notes", "action" }) do
+        local column = columnByKey[key]
+        local x = key == "action" and columnByKey.notes.right + 5 or (column.shown and column.left - 5)
+        if x then
+            used = used + 1
+            local rule = row.rules[used]
+            rule:ClearAllPoints()
+            rule:SetPoint("TOP", row, "TOPLEFT", x, 0)
+            rule:SetPoint("BOTTOM", row, "BOTTOMLEFT", x, 0)
+            rule:Show()
+        end
+    end
+    for index = used + 1, #row.rules do row.rules[index]:Hide() end
+end
+
+local function ShowSourceMenu(owner, entry)
+    local sources = entry.sources
+    if sources and #sources > 1 and MenuUtil and MenuUtil.CreateContextMenu then
+        MenuUtil.CreateContextMenu(owner, function(_, menu)
+            menu:CreateTitle("Browse source")
+            for _, source in ipairs(sources) do
+                local suffix = source.referenceOnly and " (listed)" or ""
+                menu:CreateButton(CollectionName(source) .. " / " .. source.source .. suffix, function()
+                    JumpToSource(source, entry.id)
+                end)
+            end
+            menu:SetScrollMode(320)
+        end)
+    else
+        JumpToSource(entry, entry.id)
+    end
+end
+
+local function SaveEntry(entry)
+    local destination = DestinationItems()
+    if destination[entry.id] or not CanSaveItem(entry) then return end
+    local saved = {
+        id = entry.id, collection = CollectionName(entry), source = entry.source,
+        setClassMask = entry.setClassMask, referenceOnly = entry.referenceOnly,
+        category = entry.category, catalogKey = entry.catalogKey, sourceIndex = entry.sourceIndex,
+        externalSource = entry.externalSource,
+        isTrash = entry.isTrash or entry.hasTrashSource,
+        questReward = entry.questReward,
+        -- A reward saved from under its token remembers the token, so the list can say where it comes from.
+        fromToken = entry.fromToken or (tokenView.parentOf[entry] and tokenView.parentOf[entry].id),
+    }
+    local details = ReadItemDetails(entry.id)
+    saved.isBoE = details and details.bindType == BIND_ON_EQUIP or nil
+    destination[entry.id] = saved
+    if not customListID then viewedCharacter = nil end
+end
+
+local function BuildRow(row)
+    row.built = true
+    row:SetHeight(LAYOUT.ROW_HEIGHT)
+    row.base = theme.Fill(row, colors.row, "BACKGROUND", -2)
+    row.stripe = theme.Fill(row, colors.rowStripe, "BACKGROUND", -1)
+    row.paper = theme.Grain(row, 0.35)
+    local highlight = row:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetAllPoints()
+    theme.SetColor(highlight, colors.rowHighlight)
+    row.divider = theme.Divider(row)
+    theme.SetColor(row.divider, colors.rowDivider)
+    row.divider:SetPoint("BOTTOMLEFT")
+    row.divider:SetPoint("BOTTOMRIGHT")
+    row.divider:SetHeight(1)
+
+    -- Boss headers read like ledger chapters: red-ink name on a golden band over a double rule, with the
+    -- instance and item count in muted ink. The band and rules live on one frame shown only for headers.
+    row.headerBand = CreateFrame("Frame", nil, row)
+    row.headerBand:SetAllPoints()
+    theme.Fill(row.headerBand, colors.headerBand, "BACKGROUND", -2)
+    theme.Grain(row.headerBand, 0.3, "BACKGROUND", -1)
+    theme.DoubleRule(row.headerBand, colors.ink, 0.7)
+    row.headerTitle = theme.RowLabel(row.headerBand, "Heading", colors.inkHeading)
+    row.headerTitle:SetPoint("BOTTOMLEFT", 8, 8)
+    row.headerSubtitle = theme.RowLabel(row.headerBand, "Small", colors.rowSecondary)
+    row.headerSubtitle:SetPoint("BOTTOMLEFT", row.headerTitle, "BOTTOMRIGHT", 8, 1)
+    row.headerCount = theme.RowLabel(row.headerBand, "Small", colors.rowSecondary)
+    row.headerCount:SetPoint("BOTTOMRIGHT", -8, 9)
+    row.headerRule = row.headerBand:CreateTexture(nil, "ARTWORK")
+    row.headerRule:SetHeight(1)
+    row.headerRule:SetPoint("LEFT", row.headerSubtitle, "RIGHT", 10, 0)
+    row.headerRule:SetPoint("RIGHT", row.headerCount, "LEFT", -10, 0)
+    theme.SetColor(row.headerRule, colors.ink, 0.3)
+
+    row.content = CreateFrame("Frame", nil, row)
+    row.content:SetAllPoints()
+    local content = row.content
+    -- Red-ink ledger column rules, placed by LayoutRow.
+    row.rules = {}
+    for index = 1, 5 do
+        local rule = content:CreateTexture(nil, "BACKGROUND", nil, 1)
+        rule:SetWidth(1)
+        theme.SetColor(rule, colors.ink, 0.35)
+        row.rules[index] = rule
+    end
+
+    row.acquired = CreateFrame("Button", nil, content)
+    row.acquired:SetSize(30, 30)
+    row.acquired:SetPoint("LEFT", 6, 0)
+    row.acquired.fill = theme.Fill(row.acquired, colors.rowField)
+    theme.Border(row.acquired, colors.rowDivider)
+    row.acquired.check = row.acquired:CreateTexture(nil, "ARTWORK")
+    row.acquired.check:SetPoint("CENTER")
+    row.acquired.check:SetSize(20, 20)
+    row.acquired.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+    row.acquired:SetScript("OnClick", function()
+        local entry = row.item
+        if not showingList or viewedCharacter or DestinationItems()[entry.id] ~= entry then return end
+        entry.acquired = not entry.acquired or nil
+        -- Unticking by hand keeps the item needed even while it's still in your bags.
+        entry.keepNeeded = not entry.acquired or nil
+        HideTooltip()
+        Refresh(true)
+    end)
+    row.acquired:SetScript("OnEnter", function(self)
+        OwnTooltip(self)
+        GameTooltip:SetText(row.item.acquired == true and "Mark as needed" or "Mark as acquired")
+        GameTooltip:Show()
+    end)
+    row.acquired:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+    row.iconFrame = CreateFrame("Frame", nil, content)
+    row.iconFrame:SetSize(36, 36)
+    row.iconBorder = row.iconFrame:CreateTexture(nil, "BACKGROUND")
+    row.iconBorder:SetAllPoints()
+    row.icon = row.iconFrame:CreateTexture(nil, "ARTWORK")
+    row.icon:SetPoint("TOPLEFT", 2, -2)
+    row.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    row.name = theme.RowLabel(content, "Item")
+    row.name:SetJustifyH("LEFT")
+    row.name:SetMaxLines(1)
+    row.name:SetWordWrap(false)
+    row.subtext = theme.RowLabel(content, "Small", colors.rowSecondary)
+    row.subtext:SetJustifyH("LEFT")
+    row.subtext:SetMaxLines(1)
+
+    row.levelFrame = CreateFrame("Frame", nil, content)
+    row.level = theme.RowLabel(row.levelFrame, "Body")
+    row.level:SetAllPoints()
+    row.level:SetJustifyH("CENTER")
+
+    row.sourceButton = CreateFrame("Button", nil, content)
+    row.source = theme.RowLabel(row.sourceButton, "Body")
+    row.source:SetPoint("TOPLEFT", 0, -8)
+    row.source:SetPoint("RIGHT")
+    row.source:SetJustifyH("LEFT")
+    row.source:SetMaxLines(1)
+    row.source:SetWordWrap(false)
+    row.collection = theme.RowLabel(row.sourceButton, "Small", colors.rowSecondary)
+    -- Fixed second line, as in the Item column, so a long boss name can't push it down.
+    row.collection:SetPoint("TOPLEFT", 0, -24)
+    row.collection:SetPoint("RIGHT")
+    row.collection:SetJustifyH("LEFT")
+    row.collection:SetMaxLines(1)
+    row.collection:SetWordWrap(false)
+    row.sourceButton:SetScript("OnClick", function(self)
+        if not HandleItemModifiers(row.item) then ShowSourceMenu(self, row.item) end
+    end)
+    row.sourceButton:SetScript("OnEnter", function(self)
+        OwnTooltip(self)
+        local collection = CollectionName(row.item)
+        GameTooltip:SetText(collection ~= "" and collection or "Loot source")
+        GameTooltip:AddLine(row.item.source, 1, 1, 1, true)
+        if row.item.referenceOnly then
+            GameTooltip:AddLine("Listed: it's on a list here for reference, such as a set, a chest or an event, and doesn't drop from this boss.", 0.94, 0.86, 0.70, true)
+        end
+        local reward = row.item.questReward
+        if reward then
+            GameTooltip:AddLine(reward.quest .. SEPARATOR .. reward.token, 0.94, 0.86, 0.70, true)
+            GameTooltip:AddLine("Choose one reward at turn-in.", 1, 1, 1, true)
+        elseif row.item.fromToken then
+            local tokenName = api.GetItemInfo(row.item.fromToken)
+            GameTooltip:AddLine("Comes from " .. (tokenName or "a token") .. ".", 0.94, 0.86, 0.70, true)
+        end
+        local sources = row.item.sources
+        GameTooltip:AddLine(sources and #sources > 1 and "Click to choose a source." or "Click to browse this source.", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    row.sourceButton:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+    row.tagButton = CreateFrame("Button", nil, content)
+    -- One label per line: SetTags decides the break itself, so neither line ever wraps or hides.
+    row.tagText = theme.RowLabel(row.tagButton, "Small", colors.rowText)
+    row.tagText2 = theme.RowLabel(row.tagButton, "Small", colors.rowText)
+    row.tagText2:SetPoint("TOPLEFT", row.tagButton, "LEFT", 0, -1)
+    row.tagText2:SetPoint("TOPRIGHT", row.tagButton, "RIGHT", 0, -1)
+    for _, label in ipairs({ row.tagText, row.tagText2 }) do
+        label:SetJustifyH("LEFT")
+        label:SetWordWrap(false)
+    end
+    row.tagButton:SetScript("OnClick", function() HandleItemModifiers(row.item) end)
+    row.tagButton:SetScript("OnEnter", function(self)
+        local tags = ItemTags(row.item)
+        if #tags == 0 then return end
+        OwnTooltip(self)
+        GameTooltip:SetText("Tags")
+        local flags = addon.GetItemStatFlags(row.item.id, false) or {}
+        for _, tag in ipairs(tags) do
+            local short, full = addon.GetTagName(tag)
+            GameTooltip:AddDoubleLine(short, full, 1, 0.82, 0, 1, 1, 1)
+            local effect = tag == "PROC" and flags.procEffect or tag == "USE" and flags.useEffect
+            if effect then GameTooltip:AddLine(effect, 0.6, 1, 0.6, true) end
+        end
+        GameTooltip:Show()
+    end)
+    row.tagButton:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+    row.noteButton = CreateFrame("Button", nil, content)
+    row.badge = theme.CreateStamp(row.noteButton)
+    row.notes = theme.RowLabel(row.noteButton, "Small", colors.rowSecondary)
+    row.notes:SetJustifyH("LEFT")
+    row.notes:SetMaxLines(2)
+    row.noteButton:SetScript("OnClick", function()
+        if not HandleItemModifiers(row.item) then OpenNoteEditor(row.item) end
+    end)
+    row.noteButton:SetScript("OnEnter", function(self)
+        OwnTooltip(self)
+        GameTooltip:SetText("Notes")
+        local note = NoteText(row.item)
+        -- A stamp with no note of its own shows who it's for, as the row does.
+        if row.stampOwner then note = note .. " " .. row.stampOwner end
+        if note ~= "" then GameTooltip:AddLine(note, 1, 1, 1, true) end
+        if showingList and not viewedCharacter then GameTooltip:AddLine("Click to edit your note.", 0.92, 0.79, 0.58) end
+        GameTooltip:Show()
+    end)
+    row.noteButton:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+    -- 30 px action button: red with a gold plus to save, dark green with a check once saved, or remove in a list.
+    local action = CreateFrame("Button", nil, content)
+    row.action = action
+    action:SetSize(30, 30)
+    action:SetPoint("RIGHT", -6, 0)
+    action:SetMotionScriptsWhileDisabled(true)
+    action.fill = action:CreateTexture(nil, "BACKGROUND")
+    action.fill:SetAllPoints()
+    action.border = theme.Border(action, colors.border)
+    action.plus = action:CreateFontString(nil, "OVERLAY")
+    action.plus:SetFontObject(theme.fonts.Plus)
+    action.plus:SetPoint("CENTER", 0, 1)
+    action.plus:SetText("+")
+    theme.SetTextColor(action.plus, colors.accent)
+    action.check = action:CreateTexture(nil, "ARTWORK")
+    action.check:SetPoint("CENTER")
+    action.check:SetSize(20, 20)
+    action.check:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+    action.remove = action:CreateTexture(nil, "ARTWORK")
+    action.remove:SetPoint("CENTER")
+    action.remove:SetSize(20, 20)
+    action.remove:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+    local actionHighlight = action:CreateTexture(nil, "HIGHLIGHT")
+    actionHighlight:SetAllPoints()
+    theme.SetColor(actionHighlight, colors.glow)
+    action:SetScript("OnClick", function()
+        local entry = row.item
+        if HandleItemModifiers(entry) then return end
+        local destination = DestinationItems()
+        if showingList then
+            if viewedCharacter then return end
+            if destination[entry.id] == entry then destination[entry.id] = nil end
+        elseif destination[entry.id] then
+            -- The green tick removes the item again from the Add to list.
+            destination[entry.id] = nil
+        else
+            SaveEntry(entry)
+        end
+        HideTooltip()
+        Refresh(true)
+    end)
+    action:SetScript("OnEnter", function(self)
+        OwnTooltip(self)
+        local custom = ActiveCustomList()
+        local listName = custom and custom.name or CharacterListName()
+        if showingList then
+            GameTooltip:SetText("Remove from list")
+        elseif DestinationItems()[row.item.id] then
+            GameTooltip:SetText("Saved to " .. listName)
+            GameTooltip:AddLine("Click to remove it from the list.", 1, 1, 1, true)
+        elseif self:IsEnabled() then
+            GameTooltip:SetText("Add to " .. listName)
+        else
+            GameTooltip:SetText("Another class's gear")
+            GameTooltip:AddLine("Choose a custom list under Add to, at the bottom right, to save it.", 1, 1, 1, true)
+        end
+        GameTooltip:Show()
+    end)
+    action:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+    -- Right-click on a wish list row: move or copy the item to another list, or remove it.
+    local function OpenListItemMenu(entry)
+        if not MenuUtil or not MenuUtil.CreateContextMenu then return end
+        local fromItems = ViewedProfile() and ViewedProfile().items or DestinationItems()
+        local canEdit = not viewedCharacter
+        local function Targets()
+            local targets = {}
+            if (customListID or viewedCharacter) and not wishList[entry.id] and (entry.isTrash or entry.isBoE
+                or (addon.IsSetVisible(entry) and addon.GetInventoryInfo(entry.id).usable)) then
+                targets[#targets + 1] = { name = CharacterListName(), items = wishList }
+            end
+            for _, list in ipairs(addon.GetCustomLists()) do
+                if list.id ~= customListID and not list.items[entry.id] then
+                    targets[#targets + 1] = { name = list.name, items = list.items }
+                end
+            end
+            return targets
+        end
+        local function Done()
+            HideTooltip()
+            UpdateSidebar(true)
+            Refresh(true)
+        end
+        MenuUtil.CreateContextMenu(row, function(_, menu)
+            local name = api.GetItemInfo(entry.id)
+            menu:CreateTitle(name or ("Item " .. entry.id))
+            local targets = Targets()
+            local function AddTargets(submenu, move)
+                if #targets == 0 then
+                    submenu:CreateTitle("No other list can take it")
+                    return
+                end
+                for _, target in ipairs(targets) do
+                    submenu:CreateButton(target.name, function()
+                        target.items[entry.id] = move and entry or addon.CopyListEntry(entry)
+                        if move then fromItems[entry.id] = nil end
+                        Done()
+                    end)
+                end
+            end
+            if canEdit then AddTargets(menu:CreateButton("Move to"), true) end
+            AddTargets(menu:CreateButton("Copy to"), false)
+            if canEdit then
+                menu:CreateButton("Remove from list", function()
+                    if fromItems[entry.id] == entry then fromItems[entry.id] = nil end
+                    Done()
+                end)
+            end
+        end)
+    end
+
+    row:EnableMouse(true)
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row:SetScript("OnClick", function(self, button)
+        if self.header then
+            -- Group headers on the Wish list fold their group away, and open it again.
+            if self.header.groupKey and button ~= "RightButton" then
+                addon.ToggleListGroup(self.header.groupKey)
+                Refresh(true)
+            end
+            return
+        end
+        if not self.item then return end
+        if button == "RightButton" then
+            if showingList then OpenListItemMenu(self.item) end
+            return
+        end
+        if HandleItemModifiers(self.item) then return end
+        -- A token opens to show the items it turns into, and closes again.
+        if tokenView.info[self.item] then
+            tokenView.Toggle(self.item)
+            HideTooltip()
+            Refresh(true)
+        end
+    end)
+    row:SetScript("OnEnter", function(self)
+        if not self.item then return end
+        OwnTooltip(self)
+        GameTooltip:SetHyperlink("item:" .. self.item.id)
+        local sources = self.item.sources
+        if self.item.externalSource then
+            GameTooltip:AddLine(CollectionName(self.item) .. " / " .. self.item.source, 1, 0.82, 0, true)
+        elseif sources and #sources > 1 then
+            GameTooltip:AddLine("Sources", 1, 0.82, 0)
+            for index = 1, math.min(5, #sources) do
+                local source = sources[index]
+                local suffix = source.referenceOnly and " (listed)" or ""
+                GameTooltip:AddLine(CollectionName(source) .. " / " .. source.source .. suffix, 1, 1, 1, true)
+            end
+            if #sources > 5 then GameTooltip:AddLine("+" .. (#sources - 5) .. " more sources", 0.73, 0.73, 0.73) end
+        end
+        local upgrade = self.upgrade and self.upgrade:IsShown() and addon.GetUpgradeOver(self.item.id)
+        if upgrade then
+            local name = upgrade ~= 0 and api.GetItemInfo(upgrade)
+            GameTooltip:AddLine(upgrade == 0 and "Lootique: an upgrade, you wear nothing in this slot."
+                or ("Lootique: an upgrade over your " .. (name or "current item") .. " for your spec."), 0.25, 1, 0.25, true)
+        end
+        local token = tokenView.info[self.item]
+        if token then
+            GameTooltip:AddLine(token.open and "Click to hide its rewards." or "Click to see what it turns into.", 0.25, 1, 0.25)
+        end
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+    row:SetScript("OnHide", HideRowTooltip)
+end
+
+local function SetActionState(action, state)
+    -- Blocked (another class's Bind on Pickup gear) is a plain grey button, not a faded red one; its tooltip
+    -- says why it can't be saved.
+    action:SetEnabled(state ~= "blocked")
+    action:SetAlpha(1)
+    action.plus:SetShown(state == "add" or state == "blocked")
+    action.check:SetShown(state == "saved")
+    action.remove:SetShown(state == "remove")
+    if state == "saved" then
+        theme.SetColor(action.fill, colors.saved)
+        action.border:SetColor(colors.check)
+    elseif state == "remove" then
+        theme.SetColor(action.fill, colors.rowField)
+        action.border:SetColor(colors.rowDivider)
+    elseif state == "blocked" then
+        theme.SetGradient(action.fill, colors.tab, colors.field)
+        action.border:SetColor(colors.rowDivider)
+    else
+        theme.SetGradient(action.fill, colors.buttonTop, colors.buttonBottom)
+        action.border:SetColor(colors.border)
+    end
+    if action.plus then theme.SetTextColor(action.plus, state == "blocked" and colors.secondary or colors.accent) end
+end
+
+local function InitRow(row, element)
+    if not row.built then BuildRow(row) end
+    if element.isHeader then
+        if row.item then HideRowTooltip(row) end
+        row.item = nil
+        row.header = element
+        row:SetAlpha(1)
+        row:SetHeight(HEIGHTS.groupHeader)
+        row.content:Hide()
+        row.stripe:Hide()
+        row.base:Hide()
+        row.paper:Hide()
+        row.divider:Hide()
+        -- "Other drops" is a quieter sub-heading inside a boss's group.
+        row.headerTitle:SetFontObject(theme.fonts[element.isSubHeader and "Body" or "Heading"])
+        theme.SetTextColor(row.headerTitle, element.isSubHeader and colors.rowSecondary or colors.inkHeading)
+        row.headerTitle:SetText(element.title)
+        row.headerSubtitle:SetText(element.subtitle or "")
+        row.headerCount:SetText(element.countText
+            or element.count and (element.count == 1 and "1 item" or (element.count .. " items")) or "")
+        -- Foldable groups show a plus or minus before the title.
+        if element.groupKey then
+            if not row.headerToggle then
+                row.headerToggle = row.headerBand:CreateTexture(nil, "ARTWORK")
+                row.headerToggle:SetSize(14, 14)
+                row.headerToggle:SetPoint("BOTTOMLEFT", 8, 9)
+            end
+            row.headerToggle:SetTexture(element.collapsed and "Interface\\Buttons\\UI-PlusButton-Up"
+                or "Interface\\Buttons\\UI-MinusButton-Up")
+            row.headerToggle:Show()
+            row.headerTitle:SetPoint("BOTTOMLEFT", 28, 8)
+        else
+            if row.headerToggle then row.headerToggle:Hide() end
+            row.headerTitle:SetPoint("BOTTOMLEFT", 8, 8)
+        end
+        row.headerTitle:Show()
+        row.headerSubtitle:Show()
+        row.headerCount:Show()
+        row.headerRule:Show()
+        row.headerBand:Show()
+        return
+    end
+    row:SetHeight(LAYOUT.ROW_HEIGHT)
+    row.header = nil
+    if row.headerToggle then row.headerToggle:Hide() end
+    row.headerTitle:Hide()
+    row.headerSubtitle:Hide()
+    row.headerCount:Hide()
+    row.headerRule:Hide()
+    row.headerBand:Hide()
+    row.divider:Show()
+    row.base:Show()
+    row.paper:Show()
+    row.content:Show()
+    if row.item and row.item.id ~= element.id then HideRowTooltip(row) end
+    row.item = element
+    LayoutRow(row)
+    row.stripe:SetShown(stripes[element] == true)
+    UpdateRowItem(row)
+
+    local acquired = showingList and element.acquired == true
+    row:SetAlpha(acquired and 0.6 or 1)
+    row.acquired:SetShown(showingList)
+    row.acquired:SetEnabled(showingList and not viewedCharacter)
+    row.acquired.check:SetShown(acquired)
+    theme.SetColor(row.acquired.fill, acquired and colors.saved or colors.rowField)
+
+    local moreSources = element.sources and #element.sources > 1 and ("  +" .. (#element.sources - 1)) or ""
+    -- Split loot names its part: "Bug Trio (Kri last)", "Secret Safe".
+    local dropGroup = addon.GetDropGroup(element)
+    local sourceLabel = dropGroup and dropGroup.sourceText
+        or (element.source .. (element.questReward and " (quest)" or (element.referenceOnly and " (listed)" or "")))
+    local collection = CollectionName(element)
+    row.source:SetText(sourceLabel .. moreSources)
+    row.collection:SetText(collection)
+    row.sourceButton:SetEnabled(collection ~= "" and not element.externalSource)
+
+    if showingList then
+        row.action:SetShown(not viewedCharacter)
+        SetActionState(row.action, "remove")
+    else
+        row.action:Show()
+        if DestinationItems()[element.id] then
+            SetActionState(row.action, "saved")
+        else
+            SetActionState(row.action, CanSaveItem(element) and "add" or "blocked")
+        end
+    end
+end
+
+-- Counts and recommendations --------------------------------------------------------------------
+
+local function IsListedForProfile(id, entry, allowOtherClasses)
+    return IsSavedItem(id, entry) and (allowOtherClasses or entry.isTrash or entry.isBoE
+        or (addon.IsSetVisible(entry) and addon.GetInventoryInfo(entry.id).usable))
+end
+
+local function ListCounts(list, allowOtherClasses)
+    local total, acquired = 0, 0
+    for id, entry in pairs(list or {}) do
+        if IsListedForProfile(id, entry, allowOtherClasses) then
+            total = total + 1
+            if entry.acquired == true then acquired = acquired + 1 end
+        end
+    end
+    return total, acquired
+end
+
+local function GearQualityMatches(item, details, filters, qualityFilter)
+    if not details then return false end
+    if qualityFilter then return addon.MatchesQualityFilter(filters.shared, details.quality) end
+    if (details.quality or 0) >= 3 then return true end
+    return addon.GetCuratedPveTag(item.id, filters.classToken, filters.spec and filters.spec.bisRole) ~= nil
+end
+
+local function BuildShortlist(buckets)
+    local items, truncated = {}, false
+    recommendations = {}
+    for _, ranked in pairs(buckets) do
+        table.sort(ranked, function(a, b)
+            if a.score == b.score then return a.item.id < b.item.id end
+            return a.score > b.score
+        end)
+        local limit = math.min(#ranked, PicksPerSlot() * (ranked.bothHands and 2 or 1))
+        for index = 1, limit do
+            local pick = ranked[index]
+            items[#items + 1] = pick.item
+            recommendations[pick.item.id] = pick
+        end
+        truncated = truncated or #ranked > limit
+    end
+    return items, truncated
+end
+
+-- Insert a header above each boss's drops, in the instance's own source order.
+local function GroupBySource(items)
+    local bySource = {}
+    for _, item in ipairs(items) do
+        local index = item.sourceIndex or 0
+        bySource[index] = bySource[index] or {}
+        table.insert(bySource[index], item)
+    end
+    local grouped = {}
+    for _, source in ipairs(browseSources) do
+        local group = bySource[source.index]
+        if group then
+            grouped[#grouped + 1] = { isHeader = true, title = source.name, subtitle = activeCollection.name, count = #group }
+            addon.AppendBossItems(grouped, group)
+            bySource[source.index] = nil
+        end
+    end
+    for _, group in pairs(bySource) do
+        for _, item in ipairs(group) do grouped[#grouped + 1] = item end
+    end
+    return grouped
+end
+
+local function UpdateListTab()
+    local total = ListCounts(wishList)
+    window.listTab:SetText("Wish list (" .. total .. ")")
+    window.listTab:Fit()
+end
+
+local function ActiveListName()
+    local custom = ActiveCustomList()
+    if custom then return custom.name end
+    local profile = ViewedProfile()
+    if profile then return CharacterListName(profile.name) end
+    return CharacterListName()
+end
+
+local function UpdateListHeader(shown, total, acquired)
+    local header = window.listHeader
+    local profile = ViewedProfile()
+    header.name:SetText(ActiveListName())
+    if profile then
+        header.name:SetTextColor(theme.ClassColor(SavedClassToken(profile)))
+    else
+        theme.SetTextColor(header.name, colors.accent)
+    end
+    header.progress:SetText(("%d of %d acquired"):format(acquired, total))
+    header.viewOnly:SetShown(profile ~= nil)
+    local custom = ActiveCustomList()
+    header.rename:SetShown(custom ~= nil)
+    header.delete:SetShown(custom ~= nil)
+    header.forget:SetShown(profile ~= nil)
+    header.bar.ratio = total > 0 and acquired / total or 0
+    header.bar:FitFill()
+    local filters = GetListFilters()
+    header.progressToggle:SetSelected(filters.progress or "all")
+    header.viewToggle:SetSelected(addon.GetListView())
+end
+
+-- Tokens ----------------------------------------------------------------------------------------
+-- A token (tier token, raid head, class book...) lists the items it turns into under it, folded until clicked.
+-- While its token shows, a reward from the same boss leaves the main list, so each boss's list is shorter.
+
+-- The catalog and boss a row was found under, and a token's place: that plus the token.
+function tokenView.GroupKey(item)
+    return (item.catalogKey or CollectionName(item)) .. "\n" .. tostring(item.sourceIndex or item.source or "")
+end
+
+function tokenView.Key(item)
+    return tokenView.GroupKey(item) .. "\n" .. item.id
+end
+
+-- Works out each shown token's rewards under the current filters and returns the list without the rewards that
+-- now sit under their token. A token none of whose rewards pass the filters stays a plain row (non-gear always
+-- shows), with nothing to open.
+function tokenView.Nest(items, filters, qualityFilter)
+    local rowsByGroup, anyToken = {}, false
+    for _, item in ipairs(items) do
+        local key = tokenView.GroupKey(item)
+        rowsByGroup[key] = rowsByGroup[key] or {}
+        rowsByGroup[key][item.id] = item
+        if not anyToken and addon.GetTokenRewards(item.id) then anyToken = true end
+    end
+    if not anyToken then return items end
+    local shownTokens = {}
+    for _, item in ipairs(items) do
+        local rewards = addon.GetTokenRewards(item.id)
+        if rewards then
+            local group = rowsByGroup[tokenView.GroupKey(item)]
+            local cache = item.tokenChildren
+            if not cache then
+                cache = {}
+                item.tokenChildren = cache
+            end
+            local shown = {}
+            for _, rewardID in ipairs(rewards) do
+                -- A reward the catalog lists itself (a raid quest reward) keeps its own row; the rest are made here.
+                local child = group[rewardID]
+                if not child then
+                    child = cache[rewardID]
+                    if not child then
+                        child = {
+                            id = rewardID, collection = item.collection, source = item.source, sourceIndex = item.sourceIndex,
+                            category = item.category, catalogKey = item.catalogKey, legacyName = item.legacyName,
+                            isTrash = item.isTrash, referenceOnly = item.referenceOnly, externalSource = item.externalSource,
+                            fromToken = item.id, questReward = addon.GetRaidQuestRewards(item.id),
+                        }
+                        cache[rewardID] = child
+                    end
+                    child = FilterCandidate(child, filters, true)
+                    if child and qualityFilter then
+                        local details = ReadItemDetails(child.id)
+                        if details and not addon.MatchesQualityFilter(filters.shared, details.quality) then child = nil end
+                    end
+                end
+                if child then
+                    shown[#shown + 1] = child
+                    -- Opens once for the item you jumped to; closing it again sticks.
+                    local key = tokenView.Key(item)
+                    if focusedItem == rewardID and tokenView.focusOpened[key] ~= rewardID then
+                        tokenView.expanded[key] = true
+                        tokenView.focusOpened[key] = rewardID
+                    end
+                end
+            end
+            if #shown > 0 then
+                tokenView.children[item] = shown
+                shownTokens[tokenView.GroupKey(item)] = shownTokens[tokenView.GroupKey(item)] or {}
+                shownTokens[tokenView.GroupKey(item)][item.id] = true
+            end
+        end
+    end
+    local kept = {}
+    for _, item in ipairs(items) do
+        local key = tokenView.GroupKey(item)
+        local underToken = false
+        for _, tokenID in ipairs(addon.GetRewardTokens(item.id) or {}) do
+            if shownTokens[key] and shownTokens[key][tokenID] then
+                underToken = true
+                break
+            end
+        end
+        if not underToken then kept[#kept + 1] = item end
+    end
+    return kept
+end
+
+-- Puts the rewards of open tokens right under them.
+function tokenView.Expand(elements)
+    local children = tokenView.children
+    if not children or not next(children) then return elements end
+    local out = {}
+    for _, element in ipairs(elements) do
+        out[#out + 1] = element
+        local shown = not element.isHeader and children[element]
+        if shown then
+            local open = tokenView.expanded[tokenView.Key(element)] == true
+            tokenView.info[element] = { count = #shown, open = open }
+            if open then
+                for _, child in ipairs(shown) do
+                    out[#out + 1] = child
+                    tokenView.parentOf[child] = element
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Upgrade arrows are about your own character: the Browse tabs and search, By Class & Spec on your own class,
+-- and your own list. They follow the PvE guides.
+function tokenView.ShowsUpgrades()
+    if addon.GetPreferences().upgradeArrows == false then return false end
+    if showingList then return not viewedCharacter and not customListID end
+    if IsSpecView() then return activeSpec ~= nil and activeSpec.classToken == select(2, UnitClass("player")) end
+    return true
+end
+
+function tokenView.Toggle(item)
+    local key = tokenView.Key(item)
+    tokenView.expanded[key] = not tokenView.expanded[key] or nil
+end
+
+-- Refresh ---------------------------------------------------------------------------------------
+
+Refresh = function(retainScroll)
+    UpdateListTab()
+    tokenView.children = {}
+    tokenView.parentOf = setmetatable({}, { __mode = "k" })
+    tokenView.info = setmetatable({}, { __mode = "k" })
+
+    local search = SearchText()
+    local searchID = search:match("^%d+$") and tonumber(search)
+    local statQuery = search:match("^stat:%s*(.-)%s*$")
+    if statQuery then statQuery = addon.GetTagCode(statQuery) or statQuery:upper() end
+    local tagQuery = search:match("^tag:%s*(.-)%s*$")
+    if tagQuery then tagQuery = addon.GetTagCode(tagQuery) or tagQuery:upper() end
+    local filters = ViewFilters()
+    local gearView = filters.gearView
+    local sort = CurrentSort()
+    local statFilter = addon.HasStatFilters(filters.shared)
+    local needsStats = statFilter or gearView
+    local qualityFilter = addon.HasQualityFilter(filters.shared)
+    local needsMetadata = NeedsItemMetadata(sort.key, search, searchID, needsStats, qualityFilter)
+    local entries = CurrentItems()
+    local items, waiting, statBudget, statsRemaining = {}, 0, 24, false
+    local buckets, truncated = {}, false
+    local acquired = 0
+    for _, entry in ipairs(entries) do
+        if showingList and entry.acquired == true then acquired = acquired + 1 end
+        local item = (not searchID or entry.id == searchID)
+            and FilterCandidate(entry, filters, true)
+        if item then
+            local details = ReadItemDetails(item.id)
+            local eligible = true
+            if gearView then
+                eligible = GearQualityMatches(item, details, filters, qualityFilter)
+            elseif qualityFilter then
+                eligible = details and addon.MatchesQualityFilter(filters.shared, details.quality)
+            end
+            local matches = eligible and not statQuery and not tagQuery and MatchesQuery(item, details, search, searchID)
+            local checkNotes = eligible and not matches and search ~= "" and not searchID and details
+                and addon.GetInventoryInfo(item.id).slots ~= nil
+            if matches or checkNotes then
+                local readStats = needsStats or checkNotes
+                local stats = readStats and addon.GetItemStatFlags(item.id, false)
+                if readStats and not stats and details then
+                    if statBudget > 0 then
+                        stats = addon.GetItemStatFlags(item.id, true)
+                        statBudget = statBudget - 1
+                    else
+                        -- The rest are read between frames by StartStatWarmup.
+                        statsRemaining = true
+                        QueueStatRead(item.id)
+                    end
+                end
+                local noteMatches
+                if stats and checkNotes then
+                    if statQuery then
+                        noteMatches = addon.TagMatchesCode(addon.GetTopStatTag(item.id), statQuery)
+                    elseif tagQuery then
+                        noteMatches = MatchesTags(item, search, tagQuery)
+                    else
+                        noteMatches = Includes(NoteText(item), search) or MatchesTags(item, search)
+                    end
+                end
+                local statsMatch = not statFilter or (stats and addon.MatchesStatFilters(stats, filters.shared))
+                if focusedItem == item.id or statsMatch then
+                    if not gearView then
+                        if matches or noteMatches then items[#items + 1] = item end
+                    elseif stats then
+                        local inventory = addon.GetInventoryInfo(item.id)
+                        local score, category = addon.GetGearRecommendation(item, inventory, stats, details,
+                            filters.classToken, filters.spec)
+                        -- An earlier guide stage leaves out later raids' gear, unless the guide itself picks it.
+                        if score and category ~= "curated" and addon.IsBeyondStage(item) then
+                            score = nil
+                        end
+                        if score and (matches or noteMatches) then
+                            -- Specs that dual wield rank all their one-handers together, with picks for both hands.
+                            local slotKey = inventory.slot.key
+                            if filters.splitWeapons and inventory.equipLoc == "INVTYPE_2HWEAPON" then
+                                slotKey = "twohand"
+                            elseif filters.dualWield and (slotKey == "mainhand" or slotKey == "offhand") then
+                                slotKey = "hands"
+                            end
+                            if not buckets[slotKey] then buckets[slotKey] = { bothHands = slotKey == "hands" } end
+                            local bucket = buckets[slotKey]
+                            bucket[#bucket + 1] = { item = item, score = score, category = category }
+                        end
+                    end
+                end
+            end
+            if needsMetadata and not details and (not requested[item.id] or requested[item.id] == "pending") then
+                waiting = waiting + 1
+            end
+        end
+    end
+    if gearView then items, truncated = BuildShortlist(buckets) end
+    -- Sort values are worked out once per item, including the tie-breakers, never inside the comparison.
+    local sortValues, sourceKeys = {}, {}
+    for _, item in ipairs(items) do sortValues[item] = SortValue(item, sort.key) end
+    local function SourceKey(item)
+        if not sourceKeys[item] then sourceKeys[item] = SortValue(item, "source") end
+        return sourceKeys[item]
+    end
+    table.sort(items, function(a, b)
+        local aValue, bValue = sortValues[a], sortValues[b]
+        if aValue ~= bValue then
+            if aValue == nil then return false end
+            if bValue == nil then return true end
+            if sort.ascending then return aValue < bValue end
+            return aValue > bValue
+        end
+        if a.id ~= b.id then return a.id < b.id end
+        return SourceKey(a) < SourceKey(b)
+    end)
+    -- Tokens list their rewards under them; a reward sitting under its token leaves the main list.
+    if not showingList and not gearView then items = tokenView.Nest(items, filters, qualityFilter) end
+    local itemCount = #items
+    local elements = items
+    if showingList then
+        local listFilters = GetListFilters()
+        elements = addon.GroupWishList(items, addon.GetListView(), { showEquipped = not viewedCharacter and not customListID,
+            acquiredHidden = listFilters.progress == "needed" })
+    elseif IsGroupedCollection() then
+        elements = GroupBySource(items)
+    elseif ShowsSourcePanel() and activeSource and #items > 0 then
+        -- A single boss keeps its name above the drops, so the right-hand panel needn't be checked.
+        for _, source in ipairs(browseSources) do
+            if source.index == activeSource then
+                elements = { { isHeader = true, title = source.name, subtitle = activeCollection.name, count = #items } }
+                addon.AppendBossItems(elements, items)
+                break
+            end
+        end
+    end
+    if gearView and filters.splitWeapons then elements = addon.SplitWeaponSections(items) end
+    -- Catalog lists that aren't grouped by boss still keep gear and other drops apart.
+    if elements == items and not showingList and not IsSpecView() and not IsGlobalSearch() then
+        elements = addon.AppendGearThenOther({}, items)
+    end
+    if not showingList and not gearView then elements = tokenView.Expand(elements) end
+    local stripe = false
+    for _, element in ipairs(elements) do
+        if element.isHeader then
+            stripe = false
+        else
+            stripes[element] = stripe or nil
+            stripe = not stripe
+        end
+    end
+    window.scroll:SetDataProvider(CreateDataProvider(elements), retainScroll)
+    if statsRemaining then StartStatWarmup() end
+
+    for _, column in ipairs(columns) do
+        local button = window.headers[column.key]
+        local field = gearView and column.key == "notes" and RECOMMENDATION_SORT_KEY or column.key
+        button:SetSortArrow(sort.key == field and (sort.ascending and "up" or "down") or nil)
+    end
+    window.resetSort:SetShown(sort.key ~= DefaultSortKey() or sort.ascending)
+
+    local total
+    if showingList then
+        local profile = ViewedProfile() or ActiveCustomList()
+        total = ListCounts(profile and profile.items or wishList, profile)
+        UpdateListHeader(itemCount, total, acquired)
+    end
+
+    local readIndex = ActiveIndex()
+    local progress = readIndex and select(2, readIndex())
+    local message = itemCount == 1 and "1 item" or (itemCount .. " items")
+    -- An empty list of your own gets a button to By Class & Spec.
+    window.emptyList:SetShown(showingList and #entries == 0 and not viewedCharacter and not customListID)
+    if showingList then
+        if total ~= itemCount then message = ("%d of %d items"):format(itemCount, total) end
+        message = message .. SEPARATOR .. acquired .. " acquired"
+        if #entries == 0 then
+            message = viewedCharacter and "This character has an empty wish list."
+                or "Click + while browsing to save an item here."
+        end
+    elseif IsGroupedCollection() then
+        message = message .. SEPARATOR .. activeCollection.name .. SEPARATOR .. AllSourcesLabel()
+    elseif not gearView and not filters.global and activeCollection and activeSource and not allInstances then
+        for _, source in ipairs(browseSources) do
+            if source.index == activeSource then message = message .. SEPARATOR .. activeCollection.name .. SEPARATOR .. source.name end
+        end
+    end
+    if (gearView or filters.global) and not (progress and progress.done) then
+        message = message .. SEPARATOR .. "Getting gear ready\226\128\166"
+    elseif (gearView or filters.global) and progress.catalogs == 0 and progress.firstIssue then
+        message = itemCount > 0 and (message .. SEPARATOR .. progress.firstIssue) or progress.firstIssue
+    elseif not showingList and not gearView and not filters.global and window.lootError then
+        message = itemCount > 0 and (message .. SEPARATOR .. window.lootError) or window.lootError
+    elseif waiting > 0 then
+        message = message .. SEPARATOR .. "Loading item data (" .. waiting .. ")"
+    elseif statsRemaining then
+        message = message .. SEPARATOR .. "Checking gear stats"
+    elseif itemCount == 0 and not showingList then
+        if addon.HasBrowserFilters(filters.shared) then
+            message = "No items match these filters."
+        elseif search ~= "" then
+            message = "No items match your search."
+        elseif hideSaved then
+            message = "No unsaved items in this view."
+        elseif filters.spec then
+            message = "No matching gear found for " .. filters.spec.title .. "."
+        else
+            message = "No items are available in this catalog."
+        end
+    elseif gearView then
+        message = message .. SEPARATOR .. "up to " .. PicksPerSlot() .. " recommendations per slot"
+    end
+    if (gearView or filters.global) and progress and progress.done and progress.catalogs > 0 and progress.failures > 0 then
+        message = message .. SEPARATOR .. progress.failures .. " catalogs unavailable"
+    end
+    window.status:SetText(message)
+end
+
+-- Sidebar ---------------------------------------------------------------------------------------
+
+-- Shorter sidebar names for instances whose full names don't fit. The tooltip shows the full name.
+local sidebarNames = { ["The Temple of Atal'Hakkar"] = "Sunken Temple" }
+
+local function SidebarName(name)
+    return sidebarNames[name] or name:gsub("^Scarlet Monastery %- ", "SM: ")
+end
+
+local function LevelText(collection)
+    local low = collection.startLevel or collection.minLevel
+    local high = collection.maxLevel
+    if low and high then return low .. "\226\128\147" .. high end
+end
+
+local function IsNearLevel(collection, level)
+    local low = collection.startLevel or collection.minLevel
+    return low and collection.maxLevel and level >= low and level <= collection.maxLevel
+end
+
+local function SelectCollection(collection)
+    activeCollection, activeSource, allInstances = collection, nil, false
+    ClearFocusedItem()
+    LoadCollectionItems()
+    UpdateView()
+end
+
+local function SelectAllInstances()
+    allInstances, activeCollection, activeSource = true, nil, nil
+    ClearFocusedItem()
+    LoadCollectionItems()
+    UpdateView()
+end
+
+local function SelectSource(index)
+    activeSource = index
+    ClearFocusedItem()
+    UpdateView()
+end
+
+local function SelectSpecClass(class)
+    activeSpecClass = class
+    -- Your own class opens on your own spec; other classes remember the spec last picked.
+    activeSpec = specByClass[class.token] or OwnSpec(class.token, addon.GetPreferences()) or class.specs[1]
+end
+
+local function SidebarEntries()
+    local entries = {}
+    local function Add(entry)
+        entry.level = entry.level or 1
+        entries[#entries + 1] = entry
+    end
+
+    if showingList then
+        local ownTotal, ownAcquired = ListCounts(wishList)
+        Add({ label = "Character", group = true })
+        Add({ label = CharacterListName(), right = ownAcquired .. "/" .. ownTotal,
+            selected = not viewedCharacter and not customListID, onClick = function() SwitchList() end })
+        local customLists = addon.GetCustomLists()
+        if #customLists > 0 then Add({ label = "Custom lists", group = true }) end
+        for _, list in ipairs(customLists) do
+            local total, acquired = ListCounts(list.items, true)
+            Add({ label = list.name, right = acquired .. "/" .. total, selected = customListID == list.id,
+                onClick = function() SwitchList(list.id) end })
+        end
+        local alts = {}
+        for key, profile in pairs(GetRoster()) do
+            if key ~= currentCharacter and type(profile) == "table" and type(profile.name) == "string"
+                and type(profile.items) == "table" and next(profile.items) then
+                alts[#alts + 1] = { key = key, profile = profile }
+            end
+        end
+        table.sort(alts, function(a, b) return a.profile.name < b.profile.name end)
+        if #alts > 0 then Add({ label = "Alts" .. SEPARATOR .. "view only", group = true }) end
+        for _, alt in ipairs(alts) do
+            local total, acquired = ListCounts(alt.profile.items, true)
+            Add({ label = alt.profile.name, right = acquired .. "/" .. total, classToken = SavedClassToken(alt.profile),
+                tooltip = alt.profile.realm, selected = viewedCharacter == alt.key,
+                onClick = function() SwitchList(nil, alt.key) end })
+        end
+        return entries
+    end
+
+    if IsSpecView() then
+        for _, class in ipairs(addon.GetSpecClasses()) do
+            local open = activeSpecClass == class
+            Add({ label = class.name, classToken = class.token, open = open, onClick = function()
+                SelectSpecClass(class)
+                ClearFocusedItem()
+                UpdateSidebar(true)
+                ChangeFilters()
+            end })
+            if open then
+                for _, spec in ipairs(class.specs) do
+                    Add({ label = spec.name, level = 2, selected = activeSpec == spec, onClick = function()
+                        activeSpec = spec
+                        specByClass[class.token] = spec
+                        -- A spec of your own class is also your spec for BiS badges on the Browse tabs.
+                        local _, playerClass = UnitClass("player")
+                        if spec.classToken == playerClass then
+                            local preferences = addon.GetPreferences()
+                            preferences.slotSpecKey, preferences.pveRole = spec.key, spec.bisRole
+                            addon.RegisterCurrentCharacter()
+                        end
+                        ClearFocusedItem()
+                        UpdateSidebar(true)
+                        ChangeFilters()
+                    end })
+                end
+            end
+        end
+        return entries
+    end
+
+    -- Browse catalogs: instances or catalogs. The selected one's bosses or sources are in the right-hand panel.
+    local instance = activeCategory.kind ~= nil
+    if instance and collections and #collections > 0 then
+        Add({ label = activeCategory.allLabel or ("All " .. activeCategory.name), selected = allInstances,
+            onClick = SelectAllInstances })
+    end
+    local function AddCollection(collection)
+        local label = SidebarName(collection.name)
+        -- Quest catalogs carry their level range in the name already.
+        Add({ label = label, right = not activeCategory.byLevel and LevelText(collection) or nil, tooltip = label ~= collection.name and collection.name or nil,
+            selected = not allInstances and activeCollection == collection, onClick = function()
+                if activeCollection ~= collection or allInstances or activeSource then SelectCollection(collection) end
+            end })
+    end
+    local list = collections or {}
+    if activeCategory.kind == "dungeons" or activeCategory.byLevel then
+        local level = UnitLevel("player") or 1
+        local near, other = {}, {}
+        for _, collection in ipairs(list) do
+            if IsNearLevel(collection, level) then near[#near + 1] = collection else other[#other + 1] = collection end
+        end
+        if #near > 0 then
+            Add({ label = "Near your level" .. SEPARATOR .. level, group = true })
+            for _, collection in ipairs(near) do AddCollection(collection) end
+            Add({ label = activeCategory.otherLabel or "Other dungeons", group = true })
+        end
+        for _, collection in ipairs(other) do AddCollection(collection) end
+    else
+        for _, collection in ipairs(list) do AddCollection(collection) end
+    end
+    return entries
+end
+
+local function InitSidebarRow(button, entry)
+    if not button.label then
+        button.glow = button:CreateTexture(nil, "BACKGROUND")
+        button.glow:SetAllPoints()
+        theme.SetColor(button.glow, colors.glow)
+        button.bar = button:CreateTexture(nil, "ARTWORK")
+        button.bar:SetPoint("TOPLEFT")
+        button.bar:SetPoint("BOTTOMLEFT")
+        button.bar:SetWidth(3)
+        theme.SetColor(button.bar, colors.accent)
+        local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+        highlight:SetAllPoints()
+        theme.SetColor(highlight, colors.highlight)
+        button.highlight = highlight
+        button.right = theme.Label(button, "Small", colors.secondary)
+        button.right:SetPoint("RIGHT", -8, 0)
+        button.label = theme.Label(button, "Body")
+        button.label:SetPoint("RIGHT", button.right, "LEFT", -6, 0)
+        button.number = theme.Label(button, "Small", colors.numeral)
+        button.number:SetPoint("LEFT", 10, 0)
+        button.label:SetJustifyH("LEFT")
+        button.label:SetMaxLines(1)
+        button:SetScript("OnClick", function(self)
+            if self.entry.onClick then self.entry.onClick() end
+        end)
+        button:SetScript("OnEnter", function(self)
+            local truncated = self.label.IsTruncated and self.label:IsTruncated()
+            if not truncated and not self.entry.tooltip then return end
+            OwnTooltip(self)
+            GameTooltip:SetText(self.entry.label)
+            if self.entry.tooltip then GameTooltip:AddLine(self.entry.tooltip, 1, 1, 1) end
+            GameTooltip:Show()
+        end)
+        button:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+        button:SetScript("OnHide", function(self) if tooltipOwner == self then HideTooltip() end end)
+    end
+    button.entry = entry
+    local indent = entry.group and 10 or ({ 10, 28 })[entry.level] or 10
+    button.number:SetText(entry.number or "")
+    if entry.number then indent = entry.indent or 40 end
+    button.label:ClearAllPoints()
+    button.label:SetPoint("LEFT", indent, 0)
+    button.label:SetPoint("RIGHT", button.right, "LEFT", -6, 0)
+    button.label:SetFontObject(theme.fonts[entry.group and "Small" or "Body"])
+    button.label:SetText(entry.label)
+    button.right:SetText(entry.right or "")
+    button.glow:SetShown(entry.selected == true)
+    button.bar:SetShown(entry.selected == true)
+    button.highlight:SetShown(not entry.group)
+    button:SetEnabled(not entry.group)
+    if entry.group then
+        theme.SetTextColor(button.label, colors.secondary)
+    elseif entry.selected or entry.open then
+        theme.SetTextColor(button.label, colors.accent)
+    elseif entry.classToken then
+        button.label:SetTextColor(theme.ClassColor(entry.classToken))
+    else
+        theme.SetTextColor(button.label, colors.text)
+    end
+end
+
+local sidebarTitles = { dungeons = "Dungeons", raids = "Raids" }
+
+local function UpdateSourcePanel()
+    local panel = window.sourcePanel
+    panel.title:SetText(activeCategory.kind and "Bosses" or activeCategory.sourceTitle or "Sources")
+    local entries = { { label = AllSourcesLabel(), level = 1, selected = activeSource == nil,
+        onClick = function() if activeSource then SelectSource(nil) end end } }
+    -- Bosses are numbered like chapters (I, II, III...) in dungeons and raids; trash and other sources aren't.
+    local chapter, widest = 0, 0
+    for _, source in ipairs(browseSources) do
+        local number
+        -- Trash comes after the last boss; anything listed after it (such as tier sets) isn't a boss either.
+        if source.isTrash then chapter = false end
+        -- Shared loot pools, chests, set lists and the like sit among the bosses in a few instances; they get no
+        -- numeral (Chest of The Seven, Knot Thimblejack's Cache, the Dark Coffer, Gordok Tribute, Defias Gunpowder).
+        local lower = source.name:lower()
+        local extra = lower:find("sets$") or lower:find("shared") or lower:find("chest") or lower:find("cache")
+            or lower:find("coffer") or lower:find("tribute") or lower:find("gunpowder")
+        if activeCategory.kind and chapter and not extra then
+            chapter = chapter + 1
+            number = theme.RomanNumeral(chapter)
+            widest = math.max(widest, theme.MeasureText(theme.fonts.Small, number))
+        end
+        entries[#entries + 1] = { label = source.name, level = 1, selected = activeSource == source.index, number = number,
+            onClick = function() if activeSource ~= source.index then SelectSource(source.index) end end }
+    end
+    -- Names start just after the widest numeral (XXVIII is wider than XX), lined up on every row.
+    local indent = math.max(40, 10 + widest + 8)
+    for _, entry in ipairs(entries) do
+        if entry.number then entry.indent = indent end
+    end
+    panel.scroll:SetDataProvider(CreateDataProvider(entries), panel.collection == activeCollection)
+    panel.collection = activeCollection
+end
+
+UpdateSidebar = function(retainScroll)
+    local panel = window.sidebar
+    local title
+    if showingList then
+        title = "Lists"
+    elseif IsSpecView() then
+        title = "Classes & Specs"
+    else
+        title = sidebarTitles[activeCategory.kind] or activeCategory.name
+    end
+    panel.title:SetText(title)
+    panel.newList:SetShown(showingList)
+    local entries = SidebarEntries()
+    -- Keep the scroll position while the sidebar shows the same list, so picking an entry near the bottom
+    -- doesn't jump back to the top. A different tab starts at the top.
+    local context = showingList and "list" or IsSpecView() and "spec"
+        or ("catalog:" .. tostring(activeCategory and activeCategory.name))
+    panel.scroll:SetDataProvider(CreateDataProvider(entries), retainScroll or panel.context == context)
+    panel.context = context
+    panel.empty:SetShown(#entries == 0)
+    panel.empty:SetText(showingList and "No lists yet." or "Nothing to browse here.")
+end
+
+-- Dialogs ---------------------------------------------------------------------------------------
+
+OpenNoteEditor = function(item)
+    if not showingList or viewedCharacter or DestinationItems()[item.id] ~= item
+        or not addon.GetInventoryInfo(item.id).slots then return end
+    HideTooltip()
+    addon.CloseCustomListNameDialog()
+    if confirmDialog then confirmDialog:Hide() end
+    if exportDialog then exportDialog:Hide() end
+    if not noteEditor then
+        local editor = theme.CreateDialog(window, "Edit note", 520, 150)
+        noteEditor = editor
+        editor.itemName = theme.Label(editor, "Item", colors.text)
+        editor.itemName:SetPoint("TOPLEFT", 16, -44)
+        local input = theme.CreateInput(editor, 488, 240)
+        input:SetPoint("TOPLEFT", 16, -68)
+        editor.input = input
+        local function Save(clear)
+            if noteEntry and showingList and not viewedCharacter and DestinationItems()[noteEntry.id] == noteEntry then
+                local text = input:GetText():match("^%s*(.-)%s*$")
+                noteEntry.note = (not clear and text ~= "") and text or nil
+                editor:Hide()
+                Refresh(true)
+            end
+        end
+        input:SetScript("OnEnterPressed", function() Save(false) end)
+        input:SetScript("OnEscapePressed", function() editor:Hide() end)
+        editor:SetScript("OnHide", function()
+            noteEntry = nil
+            input:ClearFocus()
+        end)
+        local clear = theme.CreateButton(editor, "Clear custom note", 140, 24)
+        clear:SetPoint("BOTTOMLEFT", 16, 14)
+        clear:SetScript("OnClick", function() Save(true) end)
+        local save = theme.CreateButton(editor, "Save", 80, 24)
+        save:SetPoint("BOTTOMRIGHT", -16, 14)
+        save:SetScript("OnClick", function() Save(false) end)
+        local cancel = theme.CreateButton(editor, "Cancel", 80, 24)
+        cancel:SetPoint("RIGHT", save, "LEFT", -8, 0)
+        cancel:SetScript("OnClick", function() editor:Hide() end)
+    end
+    local details = ReadItemDetails(item.id)
+    noteEntry = item
+    noteEditor.itemName:SetText(details and details.name or "Loading\226\128\166")
+    noteEditor.itemName:SetTextColor(theme.QualityTextColor(details and details.quality, true))
+    noteEditor.input:SetText(type(item.note) == "string" and item.note or "")
+    noteEditor:Show()
+    noteEditor.input:SetFocus()
+    noteEditor.input:HighlightText()
+end
+
+-- Plain text the player can copy with Ctrl+C: one line per item with its source and a Wowhead link.
+local function BuildExportText()
+    local profile = ViewedProfile() or ActiveCustomList()
+    local list = profile and profile.items or wishList
+    local rows = {}
+    for id, entry in pairs(list) do
+        if IsListedForProfile(id, entry, profile) then rows[#rows + 1] = entry end
+    end
+    table.sort(rows, function(a, b)
+        local aName = ReadItemDetails(a.id) and ReadItemDetails(a.id).sortName or ""
+        local bName = ReadItemDetails(b.id) and ReadItemDetails(b.id).sortName or ""
+        if aName ~= bName then return aName < bName end
+        return a.id < b.id
+    end)
+    local lines = { "Lootique" .. SEPARATOR .. ActiveListName() }
+    for _, entry in ipairs(rows) do
+        local details = ReadItemDetails(entry.id)
+        local name = details and details.name or ("Item " .. entry.id)
+        local source = entry.source .. (CollectionName(entry) ~= "" and (", " .. CollectionName(entry)) or "")
+        lines[#lines + 1] = ("[%s] %s - %s - https://www.wowhead.com/classic/item=%d"):format(
+            entry.acquired and "x" or " ", name, source, entry.id)
+        if type(entry.note) == "string" and entry.note ~= "" then lines[#lines + 1] = "    " .. entry.note end
+    end
+    return table.concat(lines, "\n")
+end
+
+local function OpenExportDialog()
+    if noteEditor then noteEditor:Hide() end
+    addon.CloseCustomListNameDialog()
+    if confirmDialog then confirmDialog:Hide() end
+    if not exportDialog then
+        local dialog = theme.CreateDialog(window, "Export list", 620, 380)
+        exportDialog = dialog
+        local hint = theme.Label(dialog, "Small", colors.secondary)
+        hint:SetPoint("TOPLEFT", 16, -42)
+        hint:SetText("Press Ctrl+C to copy, then paste the list anywhere.")
+        local scroll = CreateFrame("ScrollFrame", nil, dialog, "UIPanelScrollFrameTemplate")
+        scroll:SetPoint("TOPLEFT", 16, -62)
+        scroll:SetPoint("BOTTOMRIGHT", -34, 16)
+        theme.Fill(scroll, colors.field)
+        local input = CreateFrame("EditBox", nil, scroll)
+        input:SetMultiLine(true)
+        input:SetAutoFocus(false)
+        input:SetFontObject(theme.fonts.Small)
+        input:SetWidth(560)
+        input:SetTextInsets(6, 6, 6, 6)
+        input:SetScript("OnEscapePressed", function() dialog:Hide() end)
+        -- Read-only: restore the generated text if the player types into it.
+        input:SetScript("OnTextChanged", function(self, userInput)
+            if userInput then
+                self:SetText(dialog.text or "")
+                self:HighlightText()
+            end
+        end)
+        scroll:SetScrollChild(input)
+        dialog.input = input
+    end
+    exportDialog.text = BuildExportText()
+    exportDialog.input:SetText(exportDialog.text)
+    exportDialog:Show()
+    exportDialog.input:SetFocus()
+    exportDialog.input:HighlightText()
+end
+
+-- View switching --------------------------------------------------------------------------------
+
+-- The Browser page to reopen next time, saved per character.
+local function SaveBrowserPage()
+    local page
+    if browsingSpec then
+        page = { view = "spec", spec = activeSpec and activeSpec.key }
+    elseif activeCategory then
+        page = { view = "catalog", category = activeCategory.name, collection = activeCollection and activeCollection.key,
+            source = activeSource, all = allInstances or nil }
+    end
+    addon.GetPreferences().browserPage = page
+end
+
+local function RestoreBrowserPage()
+    local page = addon.GetPreferences().browserPage
+    if type(page) ~= "table" then return end
+    if page.view == "spec" then
+        local spec = page.spec and addon.GetSpecByKey(page.spec)
+        if spec then
+            browsingSpec, activeCategory = true, nil
+            SelectSpecClass(addon.GetSpecClass(spec.classToken))
+            activeSpec = spec
+        end
+    elseif page.view == "slots" then
+        -- By Slot was folded into By Class & Spec in 0.10.3: reopen that on your own class instead.
+        browsingSpec, activeCategory = true, nil
+    elseif page.view == "catalog" then
+        for _, category in ipairs(addon.categories) do
+            if category.name == page.category then
+                activeCategory = category
+                -- LoadCollections finds the collection by key once the catalog loads.
+                allInstances = page.all == true
+                activeCollection = not allInstances and page.collection and { key = page.collection } or nil
+                activeSource = not allInstances and tonumber(page.source) or nil
+            end
+        end
+    end
+end
+
+UpdateView = function()
+    -- Every Browser page outside By Class & Spec belongs to a catalog tab.
+    if not browsingSpec and not activeCategory then activeCategory = addon.categories[1] end
+    local browsing = not showingList
+    if browsing then SaveBrowserPage() end
+    local global = IsGlobalSearch()
+    local specView = IsSpecView()
+    local gearView = specView
+    local catalogView = browsing and not global and not gearView
+    window.globalSearchActive = global
+    if catalogView then LoadCollections() end
+    if noteEditor then noteEditor:Hide() end
+    if exportDialog then exportDialog:Hide() end
+    addon.CloseCustomListNameDialog()
+    if confirmDialog then confirmDialog:Hide() end
+    FitWindow()
+
+    window.browseTab:SetActive(browsing)
+    window.listTab:SetActive(showingList)
+    window.navBar:SetShown(browsing)
+    addon.SetBrowserFilterScope(showingList and "list" or "browse")
+    for _, tab in ipairs(window.navTabs) do
+        local active = (tab.spec and specView)
+            or (tab.category and not gearView and activeCategory == tab.category)
+        tab:SetActive(active and not global)
+    end
+    window.searchScope:SetShown(browsing)
+    window.searchScope:SetChecked(searchAll)
+
+    LayoutFilterRow()
+
+    -- Body: sidebar on the left, results on the right.
+    local top = BodyTop()
+    local sidebarShown = ShowsSidebar()
+    local sidebarWidth = SidebarWidth()
+    window.sidebar:SetShown(sidebarShown)
+    window.sidebar:SetPoint("TOPLEFT", 2, top)
+    window.sidebar:SetWidth(sidebarWidth)
+    local left = sidebarShown and (2 + sidebarWidth + LAYOUT.MARGIN) or LAYOUT.MARGIN
+    window.results:SetPoint("TOPLEFT", left, top - LAYOUT.MARGIN)
+    local sourcePanelShown = ShowsSourcePanel()
+    local right = sourcePanelShown and (2 + LAYOUT.SOURCE_PANEL_WIDTH + LAYOUT.MARGIN) or LAYOUT.MARGIN
+    window.sourcePanel:SetShown(sourcePanelShown)
+    window.sourcePanel:SetPoint("TOPRIGHT", -2, top)
+    window.results:SetPoint("BOTTOMRIGHT", -right, LAYOUT.FOOTER_HEIGHT + 6)
+    local resultsWidth = LAYOUT.WINDOW_WIDTH - left - right - 20
+    window.listHeader:SetShown(showingList)
+    window.columnHeader:ClearAllPoints()
+    window.columnHeader:SetPoint("TOPLEFT", window.results, "TOPLEFT", 0, showingList and -HEIGHTS.listHeader or 0)
+    window.columnHeader:SetWidth(resultsWidth)
+    LayoutColumns(resultsWidth)
+    window.columnHeader:PlaceRules()
+    for _, column in ipairs(columns) do
+        local button = window.headers[column.key]
+        button:SetShown(column.shown)
+        if column.shown then
+            button:ClearAllPoints()
+            button:SetPoint("TOPLEFT", window.columnHeader, "TOPLEFT", column.left, 0)
+            button:SetSize(column.right - column.left, 24)
+            button:GetFontString():SetJustifyH(column.align or "LEFT")
+        end
+    end
+
+    -- Footer: Hide saved and the Add to list while browsing.
+    local custom = ActiveCustomList()
+    window.destination:SetShown(browsing)
+    window.hideSaved:SetShown(browsing)
+    window.picks:SetShown(gearView)
+    window.status:SetPoint("RIGHT", window.status:GetParent(), "RIGHT", gearView and -590 or -420, 0)
+    -- The class tickbox belongs to the Browse tabs and search, and always checks your own class.
+    local classOnly = window.classOnly
+    classOnly:SetShown(browsing and not gearView)
+    if classOnly:IsShown() then
+        local class = addon.GetSpecClass(select(2, UnitClass("player")))
+        classOnly.className = class and class.name or "your class"
+        classOnly:SetHitRectInsets(0, -classOnly.label:GetStringWidth() - 4, 0, 0)
+        classOnly:SetChecked(ClassGearOnly())
+        classOnly:ClearAllPoints()
+        classOnly:SetPoint("RIGHT", window.hideSaved, "LEFT", -(classOnly.label:GetStringWidth() + 18), 0)
+        window.status:SetPoint("RIGHT", classOnly, "LEFT", -16, 0)
+    end
+    window.searchHint:SetText(showingList and "Type an item, stat or note to filter your list"
+        or "Type an item, stat or place to filter the list")
+    if gearView then
+        window.picks:GenerateMenu()
+        window.picks:OverrideText("Show " .. PicksPerSlot() .. " per slot")
+    end
+    if browsing then
+        window.destination:GenerateMenu()
+        window.destination:OverrideText("Add to: " .. (custom and custom.name or CharacterListName()))
+    end
+
+    if sidebarShown then UpdateSidebar() end
+    if sourcePanelShown then UpdateSourcePanel() end
+    StartGearScan()
+    ChangeFilters()
+end
+
+SwitchView = function(toList)
+    CancelPendingSearch()
+    searchByView[showingList and "list" or "browse"] = window.search:GetText()
+    showingList = toList
+    ClearFocusedItem()
+    switchingView = true
+    window.search:SetText(searchByView[showingList and "list" or "browse"])
+    switchingView = false
+    UpdateView()
+end
+
+-- Choosing a list in the Wish list sidebar also makes it the Add to destination, except for alts.
+SwitchList = function(id, characterID)
+    customListID, viewedCharacter = id, characterID
+    UpdateView()
+end
+
+local function IsSourceCollection(collection, entry)
+    if entry.catalogKey then return collection.key == entry.catalogKey end
+    return collection.name == CollectionName(entry)
+end
+
+JumpToSource = function(entry, itemID)
+    if not showingList and not browsingSpec and not allInstances and activeCollection
+        and IsSourceCollection(activeCollection, entry)
+        and activeSource == entry.sourceIndex then
+        return
+    end
+    local includeTarget = IsSpecView() or (showingList and (ViewedProfile() or ActiveCustomList()))
+    for _, category in ipairs(addon.categories) do
+        if not entry.category or entry.category == category.name then
+            local catalogs = addon.GetCollections(category)
+            for _, collection in ipairs(catalogs or {}) do
+                if IsSourceCollection(collection, entry) then
+                    local getEntries = includeTarget and addon.GetFocusedCollectionItems or addon.GetCollectionItems
+                    local _, sources = getEntries(collection, includeTarget and itemID or true)
+                    local knownIndex, namedIndex
+                    for _, source in ipairs(sources or {}) do
+                        local nameMatches = source.name == entry.source or source.legacyName == entry.source
+                        if source.index == entry.sourceIndex then
+                            knownIndex = source.index
+                            if nameMatches then break end
+                        end
+                        if nameMatches then namedIndex = source.index end
+                    end
+                    CancelPendingSearch()
+                    searchByView[showingList and "list" or "browse"] = window.search:GetText()
+                    showingList, allInstances, browsingSpec = false, false, false
+                    activeCategory, activeCollection, activeSource = category, collection, namedIndex or knownIndex
+                    focusedItem, crossClassFocus = itemID, includeTarget
+                    tokenView.focusOpened = {}
+                    switchingView = true
+                    window.search:SetText("")
+                    switchingView = false
+                    UpdateView()
+                    return
+                end
+            end
+        end
+    end
+    UIErrorsFrame:AddMessage("This source is no longer in the loot tables.", 1, 0.82, 0)
+end
+
+local function OpenListNamePrompt(id)
+    if noteEditor then noteEditor:Hide() end
+    if exportDialog then exportDialog:Hide() end
+    if confirmDialog then confirmDialog:Hide() end
+    local _, classToken = UnitClass("player")
+    local preferences = addon.GetPreferences()
+    local spec = OwnSpec(classToken, preferences)
+    local context = {
+        classToken = spec and spec.classToken or classToken, pveRole = spec and spec.bisRole or preferences.pveRole,
+        specKey = spec and spec.key,
+    }
+    if browsingSpec and activeSpec then
+        context = { classToken = activeSpec.classToken, specKey = activeSpec.key, pveRole = activeSpec.bisRole }
+    end
+    addon.OpenCustomListNameDialog(window, id, function(savedID) SwitchList(savedID) end, context)
+end
+
+-- A yes-or-no question in the window's own dialog style, for steps that can't be undone.
+local function OpenConfirmDialog(title, text, actionLabel, onConfirm)
+    HideTooltip()
+    if noteEditor then noteEditor:Hide() end
+    if exportDialog then exportDialog:Hide() end
+    addon.CloseCustomListNameDialog()
+    if not confirmDialog then
+        local dialog = theme.CreateDialog(window, title, 440, 150)
+        confirmDialog = dialog
+        dialog.text = theme.Label(dialog, "Body", colors.text)
+        dialog.text:SetPoint("TOPLEFT", 16, -44)
+        dialog.text:SetPoint("TOPRIGHT", -16, -44)
+        dialog.text:SetJustifyH("LEFT")
+        dialog.text:SetJustifyV("TOP")
+        dialog.action = theme.CreateButton(dialog, actionLabel, 96, 24)
+        dialog.action:SetPoint("BOTTOMRIGHT", -16, 14)
+        dialog.action:SetScript("OnClick", function()
+            local confirm = dialog.onConfirm
+            dialog:Hide()
+            if confirm then confirm() end
+        end)
+        local cancel = theme.CreateButton(dialog, "Cancel", 80, 24)
+        cancel:SetPoint("RIGHT", dialog.action, "LEFT", -8, 0)
+        cancel:SetScript("OnClick", function() dialog:Hide() end)
+        dialog:SetScript("OnHide", function() dialog.onConfirm = nil end)
+    end
+    confirmDialog.title:SetText(title)
+    confirmDialog.text:SetText(text)
+    confirmDialog.action:SetText(actionLabel)
+    confirmDialog.onConfirm = onConfirm
+    confirmDialog:Show()
+end
+
+local function SelectCategory(category)
+    if browsingSpec or activeCategory ~= category then
+        browsingSpec = false
+        activeCategory, activeCollection, activeSource = category, nil, nil
+        ClearFocusedItem()
+        allInstances = false
+        UpdateView()
+    end
+end
+
+-- ownSpec (the empty wish list's button) opens on your own class and spec, whatever was browsed last.
+local function SelectSpecView(ownSpec)
+    if ownSpec == true then
+        local _, classToken = UnitClass("player")
+        local class = classToken and addon.GetSpecClass(classToken)
+        if class then
+            SelectSpecClass(class)
+            activeSpec = OwnSpec(classToken, addon.GetPreferences()) or addon.GetGuideSpecFor(classToken) or activeSpec
+            specByClass[classToken] = activeSpec
+        end
+        if browsingSpec then
+            ClearFocusedItem()
+            UpdateView()
+            return
+        end
+    elseif browsingSpec then
+        return
+    end
+    browsingSpec = true
+    activeCategory, activeCollection, activeSource = nil, nil, nil
+    ClearFocusedItem()
+    allInstances = false
+    UpdateView()
+end
+
+local function SelectSort(field)
+    local sort = CurrentSort()
+    if sort.key == field then
+        sort.ascending = not sort.ascending
+    else
+        sort.key = field
+        sort.ascending = field ~= "level" and field ~= RECOMMENDATION_SORT_KEY
+    end
+    ChangeFilters()
+end
+
+-- Window ----------------------------------------------------------------------------------------
+
+-- Building the window. These pieces run once and are only reached through CreateWindow.
+local CreateWindow
+do
+    local function CreateHeader()
+        local header = CreateFrame("Frame", nil, window)
+        header:SetPoint("TOPLEFT", 2, -2)
+        header:SetPoint("TOPRIGHT", -2, -2)
+        header:SetHeight(LAYOUT.HEADER_HEIGHT - 2)
+        theme.Roller(header)
+
+        -- One line: logo, wordmark and page tabs on the left; search, its hint and scope on the right.
+        local logo = header:CreateTexture(nil, "ARTWORK")
+        logo:SetSize(50, 50)
+        logo:SetPoint("LEFT", 12, 0)
+        logo:SetTexture("Interface\\AddOns\\Lootique\\Media\\Lootique")
+        local title = theme.Label(header, "Wordmark", colors.accent)
+        title:SetPoint("LEFT", logo, "RIGHT", 8, 0)
+        title:SetShadowColor(0, 0, 0, 0.9)
+        title:SetShadowOffset(2, -2)
+        title:SetText("Lootique")
+
+        window.browseTab = theme.CreateTab(header, "Browser", "Tab", function() SwitchView(false) end, "roller")
+        window.browseTab:SetPoint("LEFT", title, "RIGHT", 22, -1)
+        window.listTab = theme.CreateTab(header, "Wish list (0)", "Tab", function() SwitchView(true) end, "roller")
+        window.listTab:SetPoint("LEFT", window.browseTab, "RIGHT", 6, 0)
+        local settings = theme.CreateTab(header, "Settings", "Tab", function() addon.OpenSettings() end, "roller")
+        settings:SetPoint("LEFT", window.listTab, "RIGHT", 6, 0)
+        -- Handy clicks that are easy to miss, on hover (or click) of a small "?".
+        local help
+        local function ShowHelp()
+            OwnTooltip(help)
+            GameTooltip:SetText("Handy clicks")
+            GameTooltip:AddDoubleLine("Shift-click an item", "Link it in chat", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Ctrl-click an item", "Try it on", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Click a token", "See what it turns into", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Ctrl-click a slot button", "Pick several slots", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Right-click a wish list item", "Move or copy it", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Click a column name", "Sort by it", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Search tag:crit", "Gear with that stat", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Search pvp", "Gear good for PvP", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("/lq here", "Open the dungeon you're in", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddLine("A green arrow on an icon means your spec's guide ranks it above what you wear.", 0.25, 1, 0.25, true)
+            GameTooltip:AddLine("Pick Pre-raid, MC, BWL, AQ or Naxx in By Class & Spec to follow that stage's guides.", 1, 1, 1, true)
+            GameTooltip:AddLine("Picks are for PvE first. A dark BiS-PvP stamp marks your spec's best PvP gear, and other gear"
+                .. " with lots of Stamina says \"Good for PvP\" in its note.", 1, 1, 1, true)
+            GameTooltip:AddLine("Turn stamps, green arrows and these notes on or off in Settings, under Notes and hints.", 1, 1, 1, true)
+            GameTooltip:Show()
+        end
+        help = theme.CreateTab(header, "?", "Tab", ShowHelp, "roller")
+        help:SetPoint("LEFT", settings, "RIGHT", 6, 0)
+        help:HookScript("OnEnter", ShowHelp)
+        help:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+        local close = CreateFrame("Button", nil, header, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", -8, 0)
+        close:SetScript("OnClick", function() window:Hide() end)
+
+        local search = CreateFrame("EditBox", nil, header, "SearchBoxTemplate")
+        window.search = search
+        search:SetSize(260, 24)
+        search:SetPoint("BOTTOMRIGHT", -40, 8)
+        search:SetAutoFocus(false)
+        search:SetMaxLetters(80)
+        search:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+        search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+        search:HookScript("OnTextChanged", function()
+            if switchingView then return end
+            CancelPendingSearch()
+            -- Search everywhere switching on or off changes the layout, so that happens at once. Typing within
+            -- a view waits for a short pause, so the list isn't rebuilt for every key.
+            if IsGlobalSearch() ~= window.globalSearchActive then
+                ClearFocusedItem()
+                UpdateView()
+                return
+            end
+            local generation = searchGeneration
+            C_Timer.After(TIMING.SEARCH_DELAY, function()
+                if generation ~= searchGeneration or not window:IsShown() then return end
+                ClearFocusedItem()
+                ChangeFilters()
+            end)
+        end)
+        search:HookScript("OnEnter", function(self)
+            OwnTooltip(self)
+            GameTooltip:SetText("Search")
+            GameTooltip:AddLine("Type part of an item name, a stat, a boss, a place or a note.", 1, 1, 1, true)
+            GameTooltip:AddLine("tag:crit finds gear with that exact tag.", 1, 1, 1, true)
+            GameTooltip:AddLine("stat:stamina finds gear whose biggest bonus is Stamina.", 1, 1, 1, true)
+            GameTooltip:AddLine("An item ID finds that one item.", 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        search:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
+        local hint = theme.Label(header, "Small", colors.secondary)
+        window.searchHint = hint
+        hint:SetPoint("BOTTOMLEFT", search, "TOPLEFT", -2, 3)
+        hint:SetPoint("BOTTOMRIGHT", search, "TOPRIGHT", 0, 3)
+        hint:SetJustifyH("LEFT")
+        hint:SetWordWrap(false)
+
+        -- Search everywhere looks through every Browser tab at once, not only the page that is open.
+        local searchScope = theme.CreateCheck(header, "Search everywhere", function(checked)
+            searchAll = not not checked
+            addon.GetPreferences().searchAll = searchAll
+            UpdateView()
+        end)
+        window.searchScope = searchScope
+        searchScope:SetPoint("RIGHT", search, "LEFT", -(searchScope.label:GetStringWidth() + 18), 0)
+    end
+
+    local function CreateNavBar()
+        local nav = CreateFrame("Frame", nil, window)
+        window.navBar = nav
+        nav:SetPoint("TOPLEFT", 2, -LAYOUT.HEADER_HEIGHT)
+        nav:SetPoint("TOPRIGHT", -2, -LAYOUT.HEADER_HEIGHT)
+        nav:SetHeight(LAYOUT.NAV_HEIGHT)
+        theme.Fill(nav, colors.paperBar)
+        theme.Grain(nav, 0.3, "BACKGROUND", 1)
+        local line = theme.Divider(nav)
+        theme.SetColor(line, colors.rowDivider)
+        line:SetPoint("BOTTOMLEFT")
+        line:SetPoint("BOTTOMRIGHT")
+        line:SetHeight(1)
+
+        window.navTabs = {}
+        local browseLabel = theme.RowLabel(nav, "Small", colors.ink)
+        browseLabel:SetPoint("LEFT", LAYOUT.MARGIN, 0)
+        browseLabel:SetText("BROWSE")
+        local previous
+        for _, category in ipairs(addon.categories) do
+            local tab = theme.CreateTab(nav, category.name, "Tab", function() SelectCategory(category) end, "ink")
+            tab.category = category
+            if previous then
+                tab:SetPoint("LEFT", previous, "RIGHT", 4, 0)
+            else
+                tab:SetPoint("LEFT", browseLabel, "RIGHT", 8, 0)
+            end
+            previous = tab
+            window.navTabs[#window.navTabs + 1] = tab
+        end
+
+        local specTab = theme.CreateTab(nav, "By Class & Spec", "Tab", SelectSpecView, "ink")
+        specTab.spec = true
+        specTab:SetPoint("RIGHT", -LAYOUT.MARGIN, 0)
+        local recommendedLabel = theme.RowLabel(nav, "Small", colors.ink)
+        recommendedLabel:SetPoint("RIGHT", specTab, "LEFT", -8, 0)
+        recommendedLabel:SetText("RECOMMENDED")
+        window.navTabs[#window.navTabs + 1] = specTab
+    end
+
+    local function CreateFilterRow()
+        local row = CreateFrame("Frame", nil, window)
+        window.filterRow = row
+        row:SetPoint("TOPLEFT", 2, -(LAYOUT.HEADER_HEIGHT + LAYOUT.NAV_HEIGHT))
+        row:SetPoint("TOPRIGHT", -2, -(LAYOUT.HEADER_HEIGHT + LAYOUT.NAV_HEIGHT))
+        row:SetHeight(LAYOUT.FILTER_HEIGHT)
+        theme.Fill(row, colors.paperBar)
+        theme.Grain(row, 0.3, "BACKGROUND", 1)
+        local line = theme.Divider(row)
+        theme.SetColor(line, colors.rowDivider)
+        line:SetPoint("BOTTOMLEFT")
+        line:SetPoint("BOTTOMRIGHT")
+        line:SetHeight(1)
+
+        -- Which guides set the badges and picks: pre-raid, Molten Core... Naxxramas (the default).
+        window.stageToggle = theme.CreateSegmented(window, addon.bisStages, 58, function(key)
+            addon.GetPreferences().bisStage = key ~= "naxx" and key or nil
+            UpdateView()
+        end)
+        for _, button in ipairs(window.stageToggle.buttons) do
+            local stage = addon.GetBisStageInfo(button.key)
+            button:HookScript("OnEnter", function(self)
+                OwnTooltip(self)
+                GameTooltip:SetText(stage.key == "pre" and "Pre-raid gear" or (stage.name .. " gear"))
+                GameTooltip:AddLine("Stamps, picks and green arrows follow your spec's guide for this stage.", 1, 1, 1, true)
+                GameTooltip:Show()
+            end)
+            button:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+        end
+
+        window.filterBar = addon.CreateBrowserFilterBar(window, function()
+            ClearFocusedItem()
+            ChangeFilters()
+        end)
+        -- Above the row's parchment, which would otherwise cover parts of them (see CreateBrowserFilterBar).
+        window.stageToggle:SetFrameLevel(row:GetFrameLevel() + 2)
+
+        -- By Class & Spec: one toggle per slot, any mix at once. All slots clears the picks.
+        local strip = CreateFrame("Frame", nil, window)
+        window.slotStrip = strip
+        strip:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, 0)
+        strip:SetPoint("TOPRIGHT", row, "BOTTOMRIGHT", 0, 0)
+        strip:SetHeight(HEIGHTS.slotStrip)
+        theme.Fill(strip, colors.paperBar)
+        theme.Grain(strip, 0.3, "BACKGROUND", 1)
+        local stripLine = theme.Divider(strip)
+        theme.SetColor(stripLine, colors.rowDivider)
+        stripLine:SetPoint("BOTTOMLEFT")
+        stripLine:SetPoint("BOTTOMRIGHT")
+        stripLine:SetHeight(1)
+        -- A click shows just that slot; Ctrl-click adds or removes it, to pick several.
+        local function Toggle(key)
+            local slots = addon.GetBrowserFilters().slots
+            if key and IsControlKeyDown() then
+                slots[key] = not slots[key] or nil
+            else
+                for selected in pairs(slots) do slots[selected] = nil end
+                if key then slots[key] = true end
+            end
+            ClearFocusedItem()
+            ChangeFilters()
+        end
+        strip.buttons = {}
+        strip.hint = theme.RowLabel(strip, "Small", colors.rowSecondary)
+        strip.hint:SetPoint("RIGHT", -LAYOUT.MARGIN, 0)
+        strip.hint:SetText("Ctrl-click to pick several")
+        local allButton = theme.CreateTab(strip, "All slots", "Body", function() Toggle() end, "ink")
+        allButton:Fit(16)
+        allButton:SetHeight(24)
+        allButton:SetPoint("LEFT", LAYOUT.MARGIN, 0)
+        strip.allButton = allButton
+        for _, slot in ipairs(addon.gearSlots) do
+            if slot.key ~= "bag" and slot.key ~= "shirt" and slot.key ~= "tabard" then
+                local button = theme.CreateTab(strip, slot.name, "Body", function() Toggle(slot.key) end, "ink")
+                button:Fit(16)
+                button:SetHeight(24)
+                button.key = slot.key
+                strip.buttons[#strip.buttons + 1] = button
+            end
+        end
+        function strip:Update(shown)
+            self:SetShown(shown)
+            if not shown then return end
+            local slots = addon.GetBrowserFilters().slots
+            -- Slots the spec doesn't use have no button: Ammo is for Hunters, and two-handers have no Off Hand.
+            local anyPicked = false
+            for key in pairs(slots) do anyPicked = anyPicked or addon.SpecUsesSlot(activeSpec, key) end
+            self.allButton:SetActive(not anyPicked)
+            local previous = self.allButton
+            for _, button in ipairs(self.buttons) do
+                local show = addon.SpecUsesSlot(activeSpec, button.key)
+                button:SetShown(show)
+                if show then
+                    button:SetActive(slots[button.key] == true)
+                    button:ClearAllPoints()
+                    button:SetPoint("LEFT", previous, "RIGHT", 4, 0)
+                    previous = button
+                end
+            end
+        end
+    end
+
+    local function CreateSidebar()
+        local panel = CreateFrame("Frame", nil, window)
+        window.sidebar = panel
+        panel:SetPoint("BOTTOMLEFT", 2, LAYOUT.FOOTER_HEIGHT)
+        local shade = panel:CreateTexture(nil, "BACKGROUND")
+        shade:SetAllPoints()
+        theme.SetGradient(shade, colors.sidebarTop, colors.sidebarBottom)
+        -- A sublevel above the shade: at the same sublevel the two draw in either order.
+        theme.Grain(panel, 0.06, "BACKGROUND", 1)
+        -- Ledger margin: a double rule along the page edge.
+        local margin = theme.Divider(panel)
+        theme.SetColor(margin, colors.sidebarEdge)
+        margin:SetWidth(1)
+        margin:SetPoint("TOPRIGHT", -3, 0)
+        margin:SetPoint("BOTTOMRIGHT", -3, 0)
+        local edge = theme.Divider(panel)
+        theme.SetColor(edge, colors.sidebarEdge)
+        edge:SetPoint("TOPRIGHT")
+        edge:SetPoint("BOTTOMRIGHT")
+        edge:SetWidth(1)
+        panel.title = theme.Label(panel, "Heading", colors.accent)
+        panel.title:SetPoint("TOPLEFT", 10, -10)
+        panel.newList = theme.CreateButton(panel, "New list", 76, 22)
+        panel.newList:SetPoint("TOPRIGHT", -10, -8)
+        panel.newList:SetScript("OnClick", function() OpenListNamePrompt() end)
+        panel.empty = theme.Label(panel, "Small", colors.secondary)
+        panel.empty:SetPoint("TOPLEFT", 12, -44)
+        panel.empty:SetPoint("TOPRIGHT", -12, -44)
+        panel.empty:SetJustifyH("LEFT")
+        local scroll = CreateFrame("Frame", nil, panel, "WowScrollBoxList")
+        panel.scroll = scroll
+        scroll:SetPoint("TOPLEFT", 0, -38)
+        scroll:SetPoint("BOTTOMRIGHT", -14, 6)
+        local bar = CreateFrame("EventFrame", nil, panel, "WowTrimScrollBar")
+        bar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 0, 0)
+        bar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 0, 0)
+        local view = CreateScrollBoxListLinearView()
+        view:SetElementExtent(LAYOUT.SIDEBAR_ROW_HEIGHT)
+        view:SetElementInitializer("Button", InitSidebarRow)
+        ScrollUtil.InitScrollBoxListWithScrollBar(scroll, bar, view)
+    end
+
+    local function CreateSourcePanel()
+        local panel = CreateFrame("Frame", nil, window)
+        window.sourcePanel = panel
+        panel:SetPoint("BOTTOMRIGHT", -2, LAYOUT.FOOTER_HEIGHT)
+        panel:SetWidth(LAYOUT.SOURCE_PANEL_WIDTH)
+        local shade = panel:CreateTexture(nil, "BACKGROUND")
+        shade:SetAllPoints()
+        theme.SetGradient(shade, colors.sidebarTop, colors.sidebarBottom)
+        -- A sublevel above the shade: at the same sublevel the two draw in either order.
+        theme.Grain(panel, 0.06, "BACKGROUND", 1)
+        -- Ledger margin: a double rule along the page edge.
+        local margin = theme.Divider(panel)
+        theme.SetColor(margin, colors.sidebarEdge)
+        margin:SetWidth(1)
+        margin:SetPoint("TOPLEFT", 3, 0)
+        margin:SetPoint("BOTTOMLEFT", 3, 0)
+        local edge = theme.Divider(panel)
+        theme.SetColor(edge, colors.sidebarEdge)
+        edge:SetPoint("TOPLEFT")
+        edge:SetPoint("BOTTOMLEFT")
+        edge:SetWidth(1)
+        panel.title = theme.Label(panel, "Heading", colors.accent)
+        panel.title:SetPoint("TOPLEFT", 10, -10)
+        local scroll = CreateFrame("Frame", nil, panel, "WowScrollBoxList")
+        panel.scroll = scroll
+        scroll:SetPoint("TOPLEFT", 1, -38)
+        scroll:SetPoint("BOTTOMRIGHT", -14, 6)
+        local bar = CreateFrame("EventFrame", nil, panel, "WowTrimScrollBar")
+        bar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 0, 0)
+        bar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 0, 0)
+        local view = CreateScrollBoxListLinearView()
+        view:SetElementExtent(LAYOUT.SIDEBAR_ROW_HEIGHT)
+        view:SetElementInitializer("Button", InitSidebarRow)
+        ScrollUtil.InitScrollBoxListWithScrollBar(scroll, bar, view)
+    end
+
+    local function CreateListHeader()
+        local header = CreateFrame("Frame", nil, window.results)
+        window.listHeader = header
+        header:SetPoint("TOPLEFT")
+        header:SetPoint("TOPRIGHT", -20, 0)
+        header:SetHeight(HEIGHTS.listHeader - 8)
+        header.name = theme.Label(header, "Heading", colors.accent)
+        header.name:SetPoint("TOPLEFT", 0, -2)
+        header.progress = theme.Label(header, "Body", colors.secondary)
+        header.progress:SetPoint("BOTTOMLEFT", header.name, "BOTTOMRIGHT", 12, 1)
+        header.viewOnly = theme.Label(header, "Small", colors.secondary)
+        header.viewOnly:SetPoint("LEFT", header.progress, "RIGHT", 12, 0)
+        header.viewOnly:SetText("View only")
+
+        header.export = theme.CreateButton(header, "Export", 80, 24)
+        header.export:SetPoint("TOPRIGHT", 0, 0)
+        header.export:SetScript("OnClick", OpenExportDialog)
+        header.rename = theme.CreateButton(header, "Rename", 80, 24)
+        header.rename:SetPoint("RIGHT", header.export, "LEFT", -8, 0)
+        header.rename:SetScript("OnClick", function() OpenListNamePrompt(customListID) end)
+        -- Custom lists can be deleted; an alt's list can be forgotten until that character logs in again.
+        header.delete = theme.CreateButton(header, "Delete", 80, 24)
+        header.delete:SetPoint("RIGHT", header.rename, "LEFT", -8, 0)
+        header.delete:SetScript("OnClick", function()
+            local list = ActiveCustomList()
+            if not list then return end
+            local total = ListCounts(list.items, true)
+            OpenConfirmDialog("Delete custom list", ("Delete %s and the %d %s on it? This can't be undone."):format(
+                list.name, total, total == 1 and "item" or "items"), "Delete", function()
+                addon.DeleteCustomList(list.id)
+                if customListID == list.id then SwitchList() else UpdateView() end
+            end)
+        end)
+        header.forget = theme.CreateButton(header, "Forget", 80, 24)
+        header.forget:SetPoint("RIGHT", header.export, "LEFT", -8, 0)
+        header.forget:SetScript("OnClick", function()
+            local profile, key = ViewedProfile(), viewedCharacter
+            if not profile then return end
+            OpenConfirmDialog("Forget character", ("Remove %s from the Alts list? Nothing changes on that character, "
+                .. "and the list comes back the next time %s logs in."):format(CharacterListName(profile.name), profile.name),
+                "Forget", function()
+                    GetRoster()[key] = nil
+                    if viewedCharacter == key then SwitchList() else UpdateView() end
+                end)
+        end)
+
+        header.bar = CreateFrame("Frame", nil, header)
+        header.bar:SetPoint("TOPLEFT", 0, -32)
+        header.bar:SetPoint("TOPRIGHT", 0, -32)
+        header.bar:SetHeight(6)
+        theme.Fill(header.bar, colors.field)
+        theme.Border(header.bar, colors.divider)
+        header.barFill = header.bar:CreateTexture(nil, "ARTWORK")
+        header.barFill:SetPoint("TOPLEFT")
+        header.barFill:SetPoint("BOTTOMLEFT")
+        theme.SetColor(header.barFill, colors.accent)
+        -- The bar's width is only known once the window has laid it out, so the fill follows its size.
+        function header.bar:FitFill()
+            local ratio, width = self.ratio or 0, self:GetWidth() or 0
+            header.barFill:SetShown(ratio > 0 and width > 0)
+            if ratio > 0 and width > 0 then header.barFill:SetWidth(math.max(1, width * ratio)) end
+        end
+        header.bar:SetScript("OnSizeChanged", header.bar.FitFill)
+
+        header.progressToggle = theme.CreateSegmented(header, listProgressOptions, 78, function(key)
+            GetListFilters().progress = key ~= "all" and key or nil
+            ChangeFilters()
+        end)
+        header.progressToggle:SetPoint("TOPLEFT", 0, -48)
+
+        header.viewLabel = theme.Label(header, "Small", colors.secondary)
+        header.viewLabel:SetPoint("LEFT", header.progressToggle, "RIGHT", 20, 0)
+        header.viewLabel:SetText("View")
+        header.viewToggle = theme.CreateSegmented(header, addon.wishListViews, 78, function(key)
+            addon.SetListView(key)
+            header.viewToggle:SetSelected(key)
+            Refresh()
+        end)
+        header.viewToggle:SetPoint("LEFT", header.viewLabel, "RIGHT", 8, 0)
+        -- Sorting is by the column headers, as in the Browser.
+        header.sortHint = theme.Label(header, "Small", colors.secondary)
+        header.sortHint:SetPoint("TOPRIGHT", 0, -53)
+        header.sortHint:SetText("Click a column name to sort")
+    end
+
+    local function CreateColumnHeader()
+        local header = CreateFrame("Frame", nil, window.results)
+        window.columnHeader = header
+        header:SetHeight(24)
+        theme.Fill(header, colors.columnHeader)
+        theme.DoubleRule(header, colors.woodDark, 1)
+        -- Faint column rules that line up with the red-ink rules on the rows below.
+        header.rules = {}
+        for index = 1, 5 do
+            local rule = header:CreateTexture(nil, "ARTWORK")
+            rule:SetWidth(1)
+            theme.SetColor(rule, colors.text, 0.25)
+            header.rules[index] = rule
+        end
+        function header:PlaceRules()
+            local used = 0
+            for _, key in ipairs({ "level", "source", "tags", "notes", "action" }) do
+                local column = columnByKey[key]
+                local x = key == "action" and columnByKey.notes.right + 5 or (column.shown and column.left - 5)
+                if x then
+                    used = used + 1
+                    local rule = self.rules[used]
+                    rule:ClearAllPoints()
+                    rule:SetPoint("TOP", self, "TOPLEFT", x, -4)
+                    rule:SetPoint("BOTTOM", self, "BOTTOMLEFT", x, 4)
+                    rule:Show()
+                end
+            end
+            for index = used + 1, #self.rules do self.rules[index]:Hide() end
+        end
+        window.headers = {}
+        for _, column in ipairs(columns) do
+            local button = CreateFrame("Button", nil, header)
+            local label = theme.Label(button, "Small", colors.text)
+            label:SetAllPoints()
+            button:SetFontString(label)
+            button:SetScript("OnClick", function()
+                local field = IsSpecView() and column.key == "notes" and RECOMMENDATION_SORT_KEY or column.key
+                SelectSort(field)
+            end)
+            local highlight = button:CreateTexture(nil, "HIGHLIGHT")
+            highlight:SetAllPoints()
+            theme.SetColor(highlight, colors.highlight)
+            -- The sorted column shows the client's own sort arrow (the auction house's), or ^ and v if the
+            -- art is ever missing.
+            local arrow = button:CreateTexture(nil, "OVERLAY")
+            arrow:SetSize(9, 8)
+            arrow:Hide()
+            local hasArt = arrow:SetTexture("Interface\\Buttons\\UI-SortArrow") ~= false
+            function button:SetSortArrow(direction)
+                local text = column.label
+                if direction and not hasArt then text = text .. (direction == "up" and " ^" or " v") end
+                self:SetText(text)
+                arrow:SetShown(direction ~= nil and hasArt)
+                if direction and hasArt then
+                    if direction == "up" then arrow:SetTexCoord(0, 0.5625, 1, 0) else arrow:SetTexCoord(0, 0.5625, 0, 1) end
+                    local textWidth = label:GetStringWidth()
+                    local x = column.align == "CENTER" and (self:GetWidth() + textWidth) / 2 + 2 or textWidth + 3
+                    arrow:ClearAllPoints()
+                    arrow:SetPoint("LEFT", self, "LEFT", x, 0)
+                end
+            end
+            window.headers[column.key] = button
+        end
+        local reset = CreateFrame("Button", nil, header)
+        reset:SetSize(48, 24)
+        reset:SetPoint("RIGHT", 0, 0)
+        local resetLabel = theme.Label(reset, "Small", colors.accent)
+        resetLabel:SetAllPoints()
+        reset:SetFontString(resetLabel)
+        reset:SetText("Reset")
+        reset:SetScript("OnClick", function()
+            local sort = CurrentSort()
+            sort.key, sort.ascending = DefaultSortKey(), false
+            ChangeFilters()
+        end)
+        reset:SetScript("OnEnter", function(self)
+            OwnTooltip(self)
+            GameTooltip:SetText("Reset sort")
+            GameTooltip:Show()
+        end)
+        reset:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+        window.resetSort = reset
+    end
+
+    local function CreateFooter()
+        local footer = CreateFrame("Frame", nil, window)
+        footer:SetPoint("BOTTOMLEFT", 2, 2)
+        footer:SetPoint("BOTTOMRIGHT", -2, 2)
+        footer:SetHeight(LAYOUT.FOOTER_HEIGHT - 2)
+        theme.Roller(footer)
+
+        window.status = theme.Label(footer, "Body", colors.secondary)
+        window.status:SetPoint("LEFT", LAYOUT.MARGIN + 8, 0)
+        window.status:SetPoint("RIGHT", footer, "RIGHT", -420, 0)
+        window.status:SetJustifyH("LEFT")
+        window.status:SetMaxLines(1)
+
+        local destination = CreateFrame("DropdownButton", nil, footer, "WowStyle1DropdownTemplate")
+        window.destination = destination
+        destination:SetSize(230, 24)
+        destination:SetPoint("RIGHT", -LAYOUT.MARGIN, 0)
+        destination:SetDefaultText("Add to: " .. CharacterListName())
+        destination:SetupMenu(function(_, root)
+            root:CreateTitle("Add to")
+            root:CreateRadio(CharacterListName(), function() return not customListID end, function() SwitchList() end)
+            local customLists = addon.GetCustomLists()
+            if #customLists > 0 then root:CreateTitle("Custom lists") end
+            for _, list in ipairs(customLists) do
+                root:CreateRadio(list.name, function() return customListID == list.id end, function() SwitchList(list.id) end)
+            end
+            root:CreateDivider()
+            root:CreateButton("New custom list", function() OpenListNamePrompt() end)
+            root:SetScrollMode(320)
+        end)
+
+        local picks = CreateFrame("DropdownButton", nil, footer, "WowStyle1DropdownTemplate")
+        window.picks = picks
+        picks:SetSize(150, 24)
+        picks:SetupMenu(function(_, root)
+            root:CreateTitle("Recommendations per slot")
+            for _, count in ipairs(PICK_OPTIONS) do
+                root:CreateRadio(tostring(count), function() return PicksPerSlot() == count end, function()
+                    addon.GetPreferences().picksPerSlot = count
+                    window.picks:OverrideText("Show " .. count .. " per slot")
+                    ChangeFilters()
+                end)
+            end
+        end)
+
+        window.hideSaved = theme.CreateCheck(footer, "Hide saved", addon.SetHideSaved)
+        window.hideSaved:SetPoint("RIGHT", destination, "LEFT", -96, 0)
+        -- Ticked by default. Unticked, catalogs and search also show gear and sets for other classes.
+        window.classOnly = theme.CreateCheck(footer, "Class equippable only", function(checked)
+            -- Ticked is the default, so only the unticked state is saved.
+            if checked then
+                addon.GetPreferences().classGearOnly = nil
+            else
+                addon.GetPreferences().classGearOnly = false
+            end
+            ClearFocusedItem()
+            ChangeFilters()
+        end)
+        window.classOnly:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(self.label:GetText(), 1, 1, 1)
+            GameTooltip:AddLine("Ticked: hides gear a " .. (self.className or "your class") .. " can't equip: the wrong armor type, "
+                .. "weapons it can't use, and items or set pieces made for other classes. Untick to see every item.",
+                nil, nil, nil, true)
+            GameTooltip:Show()
+        end)
+        window.classOnly:SetScript("OnLeave", GameTooltip_Hide)
+        picks:SetPoint("RIGHT", window.hideSaved, "LEFT", -16, 0)
+    end
+
+    CreateWindow = function()
+        window = CreateFrame("Frame", "LootiqueFrame", UIParent)
+        window:Hide()
+        window:SetSize(LAYOUT.WINDOW_WIDTH, LAYOUT.WINDOW_HEIGHT)
+        window:SetFrameStrata("DIALOG")
+        window:SetToplevel(true)
+        window:SetClampedToScreen(true)
+        window:SetMovable(true)
+        window:EnableMouse(true)
+        window:RegisterForDrag("LeftButton")
+        -- Lootique saves the position itself (per character, in UIParent units), so the client's layout cache
+        -- must not move the window as well.
+        if window.SetDontSavePosition then window:SetDontSavePosition(true) end
+        window:SetScript("OnDragStart", window.StartMoving)
+        window:SetScript("OnDragStop", function()
+            window:StopMovingOrSizing()
+            if window.SetUserPlaced then window:SetUserPlaced(false) end
+            SaveWindowPosition()
+        end)
+        window:SetScript("OnHide", function()
+            window:StopMovingOrSizing()
+            SaveBrowserPage()
+            if window.search then window.search:ClearFocus() end
+            if noteEditor then noteEditor:Hide() end
+            if exportDialog then exportDialog:Hide() end
+            addon.CloseCustomListNameDialog()
+            if confirmDialog then confirmDialog:Hide() end
+            HideTooltip()
+            StopSearchLoading()
+            StopGearScan()
+            StopStatWarmup()
+            CancelPendingSearch()
+            ScheduleRelease()
+        end)
+        theme.Fill(window, colors.panel, "BACKGROUND", -8)
+        theme.Grain(window, 0.12, "BACKGROUND", -7)
+        theme.Border(window, colors.border, 2, "OVERLAY")
+        UISpecialFrames[#UISpecialFrames + 1] = window:GetName()
+        -- The tag retry in SetTags is defined before UpdateRowItem, so it reaches it through the window.
+        window.updateRow = UpdateRowItem
+        window.refresh = Refresh
+
+        -- Dungeons is the landing view, unless an earlier session left the Browser on another page.
+        activeCategory = addon.categories[1]
+        local _, playerClass = UnitClass("player")
+        SelectSpecClass(addon.GetSpecClass(playerClass) or addon.GetSpecClasses()[1])
+        RestoreBrowserPage()
+
+        CreateHeader()
+        CreateNavBar()
+        CreateFilterRow()
+        CreateSidebar()
+        CreateSourcePanel()
+        CreateFooter()
+
+        local results = CreateFrame("Frame", nil, window)
+        window.results = results
+        results:SetPoint("BOTTOMRIGHT", -LAYOUT.MARGIN, LAYOUT.FOOTER_HEIGHT + 6)
+        CreateListHeader()
+        CreateColumnHeader()
+
+        local scroll = CreateFrame("Frame", nil, results, "WowScrollBoxList")
+        window.scroll = scroll
+        scroll:SetPoint("TOPLEFT", window.columnHeader, "BOTTOMLEFT", 0, -2)
+        scroll:SetPoint("BOTTOMRIGHT", -20, 0)
+        local bar = CreateFrame("EventFrame", nil, results, "WowTrimScrollBar")
+        bar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 4, 0)
+        bar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 4, 0)
+        local view = CreateScrollBoxListLinearView()
+        if view.SetElementExtentCalculator then
+            view:SetElementExtentCalculator(function(_, element)
+                return element.isHeader and HEIGHTS.groupHeader or LAYOUT.ROW_HEIGHT
+            end)
+        else
+            view:SetElementExtent(LAYOUT.ROW_HEIGHT)
+        end
+        view:SetPanExtent(LAYOUT.ROW_HEIGHT * 2)
+        view:SetElementInitializer("Button", InitRow)
+        ScrollUtil.InitScrollBoxListWithScrollBar(scroll, bar, view)
+
+        -- An empty list of your own offers a first step: see what's good for your spec.
+        local emptyList = theme.CreateButton(results, "See good gear for your spec", 240, 28)
+        window.emptyList = emptyList
+        emptyList:SetPoint("TOP", scroll, "TOP", 0, -60)
+        emptyList:SetFrameLevel(scroll:GetFrameLevel() + 10)
+        emptyList:SetScript("OnClick", function()
+            SwitchView(false)
+            SelectSpecView(true)
+        end)
+        emptyList:Hide()
+        FitWindow(true)
+    end
+end
+
+local function LoadList()
+    local data = GetCharacterData()
+    if type(data.items) ~= "table" then data.items = {} end
+    wishList = data.items
+    for id, entry in pairs(wishList) do
+        if not IsSavedItem(id, entry) then wishList[id] = nil end
+    end
+end
+
+function addon.RegisterCurrentCharacter()
+    if not wishList then LoadList() end
+    local name, realm = UnitFullName("player")
+    if not name or name == "" then return end
+    if not realm or realm == "" then realm = GetRealmName() end
+    currentCharacter = UnitGUID("player") or (name .. "-" .. (realm or ""))
+    local class, classToken = UnitClass("player")
+    local settings = addon.GetPreferences()
+    local spec = OwnSpec(classToken, settings)
+    GetRoster()[currentCharacter] = {
+        name = name, realm = realm, class = class, classToken = classToken, items = wishList,
+        pveRole = settings.pveRole, specKey = spec and spec.key,
+    }
+end
+
+-- Settings: Reload item data. Rebuilds everything read from the client and the loot tables this session.
+function addon.ReloadItemData()
+    ReleaseIndexes()
+    requested, itemDetails = {}, {}
+    addon.ClearItemStatCache()
+    if window and window:IsShown() then UpdateView() end
+end
+
+-- Returns this character's own wish list (not custom lists or alts).
+function addon.GetCharacterList()
+    if not wishList then LoadList() end
+    return wishList
+end
+
+-- Redraws the window after a list changed outside it, such as an item ticked off automatically.
+function addon.RefreshList()
+    if not window or not window:IsShown() then return end
+    if showingList then UpdateSidebar(true) end
+    Refresh(true)
+end
+
+function addon.HasCharacterItems()
+    if not wishList then LoadList() end
+    return next(wishList) ~= nil
+end
+
+function addon.ClearCharacterList()
+    if not wishList then LoadList() end
+    for id in pairs(wishList) do wishList[id] = nil end
+    if window and window:IsShown() then Refresh(true) end
+end
+
+local events = CreateFrame("Frame")
+events:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+events:SetScript("OnEvent", function(_, _, itemID, success)
+    -- A late answer for an item already given up on still counts: the item comes back into the list.
+    local state = requested[itemID]
+    if state ~= "pending" and not (state == "failed" and success) then return end
+    if success then addon.ForgetItemStats(itemID) end
+    if success then ReadItemDetails(itemID) end
+    requested[itemID] = success and "loaded" or "failed"
+    -- Items arrive in bursts. A list that must be sorted or filtered again rebuilds at most twice a second;
+    -- otherwise only the visible rows (a dozen or so) are redrawn, which is cheap enough to do sooner, so
+    -- names, icons and tags show up almost as soon as the server sends them.
+    if not window or not window:IsShown() then return end
+    -- An item that failed (it drops out) or came back (it returns) changes which rows there are.
+    if not success or state == "failed" then window.rebuildPending = true end
+    if refreshPending then return end
+    refreshPending = true
+    local search = SearchText()
+    local shared = SharedFilters()
+    local rebuild = window.rebuildPending or NeedsItemMetadata(CurrentSort().key, search, search:match("^%d+$"),
+        IsSpecView() or addon.HasStatFilters(shared), addon.HasQualityFilter(shared))
+    C_Timer.After(rebuild and TIMING.REDRAW_SECONDS or TIMING.ROW_REDRAW_SECONDS, function()
+        refreshPending = false
+        if not window:IsShown() then return end
+        if rebuild or window.rebuildPending then
+            window.rebuildPending = nil
+            Refresh(true)
+        else
+            window.scroll:ForEachFrame(UpdateRowItem)
+        end
+    end)
+end)
+
+function addon.OpenWindow(toWishList)
+    if not currentCharacter then addon.RegisterCurrentCharacter() end
+    if not window then CreateWindow() end
+    releaseGeneration = releaseGeneration + 1
+    hideSaved = addon.GetPreferences().hideSaved == true
+    searchAll = addon.GetPreferences().searchAll ~= false
+    window.hideSaved:SetChecked(hideSaved)
+    window:Show()
+    window:Raise()
+    if toWishList ~= nil and toWishList ~= showingList then
+        SwitchView(toWishList)
+    else
+        UpdateView()
+    end
+end
+
+-- Opens the Browser on one catalog, such as the dungeon you are standing in. False if it is not in the
+-- loot tables (or Lootique Data is turned off).
+function addon.OpenCatalog(catalogKey)
+    if not currentCharacter then addon.RegisterCurrentCharacter() end
+    if not window then CreateWindow() end
+    for _, category in ipairs(addon.categories) do
+        if category.kind == "dungeons" or category.kind == "raids" then
+            for _, collection in ipairs(addon.GetCollections(category) or {}) do
+                if collection.key == catalogKey then
+                    CancelPendingSearch()
+                    searchByView[showingList and "list" or "browse"] = window.search:GetText()
+                    showingList, allInstances, browsingSpec = false, false, false
+                    activeCategory, activeCollection, activeSource = category, collection, nil
+                    ClearFocusedItem()
+                    switchingView = true
+                    window.search:SetText("")
+                    switchingView = false
+                    addon.OpenWindow(false)
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Minimap left-click: the Browser, on the page you last had open. Closes it if it is already showing.
+function addon.ToggleBrowser()
+    if window and window:IsShown() and not showingList then
+        addon.CloseWindow()
+    else
+        addon.OpenWindow(false)
+    end
+end
+
+-- Minimap Ctrl-click: the Wish list. Closes it if it is already showing.
+function addon.ToggleWishList()
+    if window and window:IsShown() and showingList then
+        addon.CloseWindow()
+    else
+        addon.OpenWindow(true)
+    end
+end
+
+function addon.CloseWindow()
+    if window then window:Hide() end
+end
+
+function addon.ToggleWindow()
+    if window and window:IsShown() then
+        addon.CloseWindow()
+    else
+        addon.OpenWindow()
+    end
+end
+
+SLASH_LOOTIQUE1 = "/lootique"
+SLASH_LOOTIQUE2 = "/lq"
+SlashCmdList.LOOTIQUE = function(message)
+    local command = message and message:match("^%s*(%S+)")
+    command = command and command:lower()
+    if command == "options" then
+        addon.OpenSettings()
+    elseif command == "here" then
+        addon.OpenCurrentInstance()
+    else
+        addon.ToggleWindow()
+    end
+end

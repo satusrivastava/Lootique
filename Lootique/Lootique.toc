@@ -1,0 +1,28 @@
+## Interface: 11509
+## Title: Lootique
+## Author: Bonkington-Firemaw
+## Notes: Browse Classic Era loot, compare gear, and keep a wish list for each character.
+## Version: 1.0.0
+## X-License: GPL v2
+## SavedVariables: LootiqueRosterDB, LootiqueCustomListsDB
+## SavedVariablesPerCharacter: LootiqueCharacterDB
+## IconTexture: Interface\AddOns\Lootique\Media\Lootique
+
+Compat.lua
+Theme.lua
+QuestRewards.lua
+Catalog.lua
+GearBrowser.lua
+ItemStats.lua
+BrowserFilters.lua
+BisGuides.lua
+BisStages.lua
+SpecBrowser.lua
+GearRecommendations.lua
+CustomLists.lua
+WishList.lua
+SavedData.lua
+Lootique.lua
+AutoAcquire.lua
+Alerts.lua
+Options.lua

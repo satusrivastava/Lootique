@@ -1,0 +1,10 @@
+## Interface: 11509
+## Title: Lootique Data
+## Notes: Loot tables for Lootique. Loads when you open the Lootique browser.
+## Version: 1.0.0
+## Dependencies: Lootique
+## LoadOnDemand: 1
+## X-License: GPL v2
+## IconTexture: Interface\AddOns\Lootique\Media\Lootique
+
+Data.lua
