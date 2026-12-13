@@ -83,11 +83,13 @@ end
 
 -- Every label uses the client's standard font (Friz Quadrata, or the locale's own), at a few sizes.
 local standardFont = STANDARD_TEXT_FONT or (GameFontNormal and GameFontNormal:GetFont()) or "Fonts\\FRIZQT__.TTF"
--- 10 is the smallest size, so text stays readable when the window is scaled down to fit a small screen.
+-- The sizes at 100% Text size (Settings scales them from 80% to 120%, see theme.SetTextScale).
 local fontSizes = {
     Heading = 14, Tab = 12, Item = 12, Body = 12, Small = 11, Stamp = 11, Plus = 18,
 }
 theme.fonts = {}
+-- Tabs and tickboxes sized to their text, fitted again when the Text size changes.
+theme.fitted = setmetatable({}, { __mode = "k" })
 for name, size in pairs(fontSizes) do
     local font = CreateFont("LootiqueFont" .. name)
     font:SetFont(standardFont, size, "")
@@ -345,8 +347,14 @@ function theme.CreateTab(parent, text, font, onClick, style)
     end
     tab:SetScript("OnClick", onClick)
     function tab:Fit(padding)
-        self:SetSize(label:GetStringWidth() + (padding or 24), 26)
+        self.fitPadding = padding or 24
+        self:SetSize(label:GetStringWidth() + self.fitPadding, 26)
     end
+    -- After a Text size change: as wide as the text again, keeping the height a caller may have set.
+    function tab:Refit()
+        self:SetWidth(label:GetStringWidth() + (self.fitPadding or 24))
+    end
+    theme.fitted[tab] = true
     function tab:SetActive(active)
         self.active = active
         if style == "ink" then
@@ -409,7 +417,9 @@ function theme.CreateCheck(parent, text, onClick)
     label:SetPoint("LEFT", check, "RIGHT", 2, 0)
     label:SetText(text)
     check.label = label
-    check:SetHitRectInsets(0, -label:GetStringWidth() - 4, 0, 0)
+    function check:Refit() self:SetHitRectInsets(0, -label:GetStringWidth() - 4, 0, 0) end
+    check:Refit()
+    theme.fitted[check] = true
     check:SetScript("OnClick", function(self) onClick(self:GetChecked()) end)
     return check
 end
@@ -460,4 +470,20 @@ function theme.CreateInput(parent, width, maxLetters)
     theme.Border(input, colors.border)
     input:SetScript("OnEscapePressed", input.ClearFocus)
     return input
+end
+
+-- Settings "Text size": every Lootique font above scaled together (the "+" glyph and the wordmark stay as they
+-- are). Whole point sizes keep the text crisp. Widths measured from text are measured again by theme.RefitText.
+theme.textScale = 1
+function theme.SetTextScale(scale)
+    theme.textScale = scale
+    for name, size in pairs(fontSizes) do
+        if name ~= "Plus" then theme.fonts[name]:SetFont(standardFont, math.floor(size * scale + 0.5), "") end
+    end
+    stampLane = nil
+end
+
+function theme.RefitText()
+    stampLane = nil
+    for widget in pairs(theme.fitted) do widget:Refit() end
 end

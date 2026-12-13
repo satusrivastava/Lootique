@@ -104,17 +104,48 @@ local function ArmorType(inventory)
     return "nonarmor"
 end
 
--- The Browser and the Wish list keep separate filter selections.
-local scopeFields = { browse = "browserFilters", list = "listBrowserFilters" }
+-- The Browse tabs, By Class & Spec and the Wish list each keep their own filter selections. With "Sync filters"
+-- ticked (off by default), By Class & Spec uses the Browse tabs' selections.
+local scopeFields = { browse = "browserFilters", spec = "specBrowserFilters", list = "listBrowserFilters" }
 local activeScope = "browse"
 
 function addon.SetBrowserFilterScope(scope)
     activeScope = scopeFields[scope] and scope or "browse"
 end
 
+function addon.BrowserFiltersSynced()
+    return addon.GetPreferences().syncFilters == true
+end
+
+local function CopyFilters(filters)
+    local copy = {}
+    for _, key in ipairs(filterKeys) do
+        copy[key] = {}
+        for selected, value in pairs(filters[key]) do copy[key][selected] = value end
+    end
+    return copy
+end
+
+-- Ticking or unticking never changes what the open view shows: ticked, the filters you see become the shared ones;
+-- unticked, By Class & Spec starts from the shared filters and keeps its own from then on.
+function addon.SetBrowserFiltersSynced(synced)
+    synced = synced == true
+    if synced == addon.BrowserFiltersSynced() then return end
+    local preferences = addon.GetPreferences()
+    if synced then
+        if activeScope == "spec" then preferences.browserFilters = CopyFilters(addon.GetBrowserFilters("spec")) end
+        preferences.syncFilters = true
+    else
+        preferences.syncFilters = nil
+        preferences.specBrowserFilters = CopyFilters(addon.GetBrowserFilters("browse"))
+    end
+end
+
 function addon.GetBrowserFilters(scope)
     local preferences = addon.GetPreferences()
-    local field = scopeFields[scope or activeScope]
+    scope = scope or activeScope
+    if scope == "spec" and preferences.syncFilters == true then scope = "browse" end
+    local field = scopeFields[scope]
     if type(preferences[field]) ~= "table" then preferences[field] = {} end
     local filters = preferences[field]
     for _, key in ipairs(filterKeys) do
@@ -372,7 +403,62 @@ function addon.CreateBrowserFilterBar(parent, onChange)
     end)
     bar.clear = clear
 
+    -- Sync filters, left of Clear filters on the Browse tabs, search and By Class & Spec. Its label names the other
+    -- side and gets shorter when the row is short of room (a narrow window, many filters, bigger text).
+    local sync = addon.theme.CreateCheck(parent, "", function(checked)
+        addon.SetBrowserFiltersSynced(checked)
+        onChange(true)
+    end)
+    bar.sync = sync
+    sync:SetFrameLevel(parent:GetFrameLevel() + 3)
+    addon.theme.SetTextColor(sync.label, addon.theme.colors.ink)
+    sync:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("Sync filters between Browse and Recommended", 1, 1, 1)
+        GameTooltip:AddLine("Ticked: the Browse tabs, search and By Class & Spec all use the same filters. "
+            .. "Unticked: By Class & Spec keeps its own.", nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    sync:SetScript("OnLeave", GameTooltip_Hide)
+    local syncLabels = {
+        browse = { "Sync filters with Recommended", "Sync with Recommended", "Sync filters", "Sync" },
+        spec = { "Sync filters with Browse", "Sync with Browse", "Sync filters", "Sync" },
+    }
+    local CLEAR_WIDTH, CLEAR_SHORT_WIDTH, GAP = 96, 56, 12
+    local layoutEnd, layoutRight, syncFor
+
+    -- Picks the longest label that fits between the last filter and Clear filters. If even "Sync" doesn't fit,
+    -- Clear filters gets shorter too, and as a last resort the tickbox goes without a label (its tooltip says it).
+    function bar:FitSync()
+        local show = syncFor ~= nil and clear:IsShown()
+        sync:SetShown(show)
+        clear:SetText("Clear filters")
+        clear:SetWidth(CLEAR_WIDTH)
+        if not show then return end
+        local right = (parent:GetWidth() or 0) - layoutRight
+        local function Needs() return sync:GetWidth() + 2 + sync.label:GetStringWidth() + 4 + GAP end
+        local room = right - CLEAR_WIDTH - layoutEnd - GAP / 2
+        local fitted = false
+        for _, text in ipairs(syncLabels[syncFor]) do
+            sync.label:SetText(text)
+            if Needs() <= room then fitted = true; break end
+        end
+        if not fitted then
+            clear:SetText("Clear")
+            clear:SetWidth(CLEAR_SHORT_WIDTH)
+            room = right - CLEAR_SHORT_WIDTH - layoutEnd - GAP / 2
+            if Needs() > room then sync.label:SetText("") end
+        end
+        sync.label:SetShown(sync.label:GetText() ~= "")
+        local labelWidth = sync.label:GetText() ~= "" and (2 + sync.label:GetStringWidth() + 4) or 0
+        sync:ClearAllPoints()
+        sync:SetPoint("RIGHT", clear, "LEFT", -(labelWidth + GAP), 0)
+        sync:Refit()
+        sync:SetChecked(addon.BrowserFiltersSynced())
+    end
+
     function bar:UpdateLabels(hasViewFilters, visible)
+        sync:SetChecked(addon.BrowserFiltersSynced())
         local filters = addon.GetBrowserFilters()
         for _, key in ipairs({ "locations", "slots", "types", "armor", "quality" }) do
             local count = CountSelected(filters[key])
@@ -386,11 +472,13 @@ function addon.CreateBrowserFilterBar(parent, onChange)
         clear:SetEnabled(hasViewFilters or addon.HasBrowserFilters(effective))
     end
 
-    -- Lay out the filters the view uses, left to right from `left`, with Clear filters at the right edge.
-    function bar:Layout(visible, left, y, rightEdge)
+    -- Lay out the filters the view uses, left to right from `left`, with Clear filters `rightInset` from the right
+    -- edge, where it stays when the window is resized. syncWith: "browse" or "spec" shows Sync filters for that
+    -- side, nil hides it (the Wish list).
+    function bar:Layout(visible, left, y, rightInset, syncWith)
         clear:SetShown(visible ~= nil)
         clear:ClearAllPoints()
-        clear:SetPoint("TOPRIGHT", parent, "TOPLEFT", rightEdge, y)
+        clear:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -rightInset, y)
         local x = left
         for _, key in ipairs(order) do
             local show = visible ~= nil and visible[key] == true
@@ -401,6 +489,8 @@ function addon.CreateBrowserFilterBar(parent, onChange)
                 x = x + widths[key] + 6
             end
         end
+        layoutEnd, layoutRight, syncFor = x, rightInset, syncLabels[syncWith] and syncWith or nil
+        self:FitSync()
     end
 
     return bar

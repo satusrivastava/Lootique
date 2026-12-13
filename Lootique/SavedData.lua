@@ -2,7 +2,7 @@ local _, addon = ...
 
 -- Saved data -------------------------------------------------------------------------------------
 -- Every saved table carries a schema version, so later changes to its shape migrate once, in order.
-local SCHEMA_VERSION = 7
+local SCHEMA_VERSION = 8
 
 -- 0.10.28 gave a few catalogs plain names. Saved items carry the name of the catalog (and page) they came
 -- from, so the old names are swapped on every list: this character's, the alts' copies and the custom lists.
@@ -44,6 +44,22 @@ function addon.MigrateSpecChoice(holder, specField, guideField)
         local renamed = addon.GetSpecByKey(addon.renamedSpecs[guide])
         if renamed then holder[guideField] = renamed.bisRole end
     end
+end
+
+local function CopyTable(source)
+    local copy = {}
+    for key, value in pairs(source) do copy[key] = type(value) == "table" and CopyTable(value) or value end
+    return copy
+end
+
+-- 1.2.0 made 1.1.0's 80% window scale the new 100%. A scale picked in Settings keeps exactly its look: 90% becomes
+-- 112.5%, 110% becomes 137.5%, 120% becomes 150%. The old default (100%, saved as nothing) takes the new, smaller
+-- default, which is the point of the change.
+local OLD_BASE_SCALE = 0.8
+function addon.MigrateWindowScale(settings)
+    local old = tonumber(settings.windowScale)
+    local scale = old and old / OLD_BASE_SCALE
+    settings.windowScale = scale and math.abs(scale - 1) > 0.001 and scale or nil
 end
 
 function addon.GetCharacterData()
@@ -108,6 +124,15 @@ function addon.MigrateSavedData()
         local page = data.settings.browserPage
         if type(page) == "table" and type(page.spec) == "string" then
             page.spec = addon.renamedSpecs[page.spec] or page.spec
+        end
+    end
+    if version < 8 and type(data.settings) == "table" then
+        addon.MigrateWindowScale(data.settings)
+        -- 1.2.0: By Class & Spec keeps its own filters instead of sharing the Browse tabs'. Both start from the
+        -- selections they shared, so nothing picked before is lost.
+        local filters = data.settings.browserFilters
+        if type(filters) == "table" and data.settings.specBrowserFilters == nil then
+            data.settings.specBrowserFilters = CopyTable(filters)
         end
     end
     local rosterVersion = tonumber(LootiqueRosterDB.version) or 0

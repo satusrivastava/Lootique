@@ -35,6 +35,7 @@ function addon.PlayAlertSound()
     if sound and PlaySound then pcall(PlaySound, sound.id, "Master") end
 end
 
+-- Only ever printed in your own chat window. Lootique never sends chat messages to other players.
 local function Say(text)
     DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. text)
 end

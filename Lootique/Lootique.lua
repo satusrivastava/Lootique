@@ -37,14 +37,18 @@ local theme = addon.theme
 local colors = theme.colors
 
 -- Window layout from the UI refresh design: header, navigation bar, filter row, sidebar and results, footer.
+-- WINDOW_WIDTH and WINDOW_HEIGHT are the largest default size; the corner grip resizes the window between the
+-- minimum and the screen. BASE_SCALE is the 100% scale (1.1.0's 80%), so the window suits a 1080p screen at the
+-- game's default UI scale. A new window takes at most DEFAULT_SCREEN_SHARE of the screen's height.
 local LAYOUT = {
-    WINDOW_WIDTH = 1180, WINDOW_HEIGHT = 830,
+    WINDOW_WIDTH = 1180, WINDOW_HEIGHT = 830, MIN_WIDTH = 1060, MIN_HEIGHT = 560, BASE_SCALE = 0.8,
+    DEFAULT_SCREEN_SHARE = 0.75, NAME_MIN_WIDTH = 220, NOTES_MIN_WIDTH = 120,
     HEADER_HEIGHT = 60, NAV_HEIGHT = 40, FILTER_HEIGHT = 36, FOOTER_HEIGHT = 40,
     MARGIN = 12, ROW_HEIGHT = 44, SIDEBAR_ROW_HEIGHT = 24, SOURCE_PANEL_WIDTH = 210,
 }
 -- Background work: stat reads per slice, list redraws while data loads, and releasing indexes after closing.
 local TIMING = {
-    STAT_SLICE_MS = 4, STAT_READS_PER_TICK = 16, REDRAW_SECONDS = 0.5, ROW_REDRAW_SECONDS = 0.15, ITEM_GIVE_UP_SECONDS = 15, RELEASE_AFTER_SECONDS = 300, SEARCH_DELAY = 0.25,
+    RESIZE_SECONDS = 0.1, STAT_SLICE_MS = 4, STAT_READS_PER_TICK = 16, REDRAW_SECONDS = 0.5, ROW_REDRAW_SECONDS = 0.15, ITEM_GIVE_UP_SECONDS = 15, RELEASE_AFTER_SECONDS = 300, SEARCH_DELAY = 0.25,
 }
 -- Boss headers in results, the Wish list header, and the By Class & Spec slot buttons.
 local HEIGHTS = { groupHeader = 30, listHeader = 84, slotStrip = 36 }
@@ -60,8 +64,9 @@ local SEPARATOR = " \194\183 "
 local listProgressOptions = {
     { key = "all", label = "All" }, { key = "needed", label = "Needed" }, { key = "acquired", label = "Acquired" },
 }
--- Window scales offered in Settings. The window still shrinks to fit a small screen.
-local WINDOW_SCALES = { 0.8, 0.9, 1, 1.1, 1.2 }
+-- Window size and scale (see FitWindow). The scale in Settings is relative to LAYOUT.BASE_SCALE, from MIN_SCALE to
+-- MAX_SCALE. The window still shrinks to fit a small screen.
+local windowFit = { MIN_SCALE = 0.5, MAX_SCALE = 1.5, MIN_TEXT = 0.8, MAX_TEXT = 1.2 }
 
 -- Column positions are set per view by LayoutColumns, measured from the left edge of a row.
 local columns = {
@@ -96,16 +101,15 @@ local function CharacterListName(name)
     return name and name ~= "" and (name .. "'s list") or "Character list"
 end
 
-function addon.GetWindowScales()
-    return WINDOW_SCALES
+-- The lowest and highest scale Settings allows (1 is 100%).
+function addon.GetWindowScaleRange()
+    return windowFit.MIN_SCALE, windowFit.MAX_SCALE
 end
 
 function addon.GetWindowScale()
     local scale = tonumber(addon.GetPreferences().windowScale)
-    for _, option in ipairs(WINDOW_SCALES) do
-        if option == scale then return scale end
-    end
-    return 1
+    if not scale then return 1 end
+    return math.max(windowFit.MIN_SCALE, math.min(windowFit.MAX_SCALE, scale))
 end
 
 -- The window's centre is saved in UIParent units, so it stays put when the scale changes.
@@ -128,24 +132,157 @@ local function SaveWindowPosition()
     end
 end
 
--- The chosen scale, shrunk further only when the screen is too small for the whole window.
-local function FitWindow(force)
-    local fit = math.min((UIParent:GetWidth() - 24) / LAYOUT.WINDOW_WIDTH, (UIParent:GetHeight() - 24) / LAYOUT.WINDOW_HEIGHT)
-    local scale = math.max(0.35, math.min(addon.GetWindowScale(), fit))
-    if force or math.abs(window:GetScale() - scale) > 0.001 then
-        window:SetScale(scale)
-        PlaceWindow()
+-- The window's size is in its own units, so it stays the same when the scale changes. The room on screen, in
+-- window units at this scale:
+function windowFit.Room(scale)
+    return (UIParent:GetWidth() - 24) / scale, (UIParent:GetHeight() - 24) / scale
+end
+
+function windowFit.Clamp(value, low, high)
+    return math.max(low, math.min(high, value))
+end
+
+-- The size the window should have: the size you dragged it to, else the default, which is at most three quarters
+-- of the screen's height ("better slightly small than too big"). Never below the minimum or past the screen.
+function windowFit.Size(scale, roomWidth, roomHeight)
+    local saved = addon.GetPreferences().windowSize
+    local width, height
+    if type(saved) == "table" and tonumber(saved[1]) and tonumber(saved[2]) then
+        width, height = tonumber(saved[1]), tonumber(saved[2])
+    else
+        width = LAYOUT.WINDOW_WIDTH
+        height = math.min(LAYOUT.WINDOW_HEIGHT, UIParent:GetHeight() * LAYOUT.DEFAULT_SCREEN_SHARE / scale)
+    end
+    width = math.floor(width + 0.5)
+    height = math.floor(height + 0.5)
+    return windowFit.Clamp(width, LAYOUT.MIN_WIDTH, math.max(LAYOUT.MIN_WIDTH, math.floor(roomWidth))),
+        windowFit.Clamp(height, LAYOUT.MIN_HEIGHT, math.max(LAYOUT.MIN_HEIGHT, math.floor(roomHeight)))
+end
+
+-- How far the corner grip may drag. SetResizeBounds is the current API; older clients had SetMinResize and
+-- SetMaxResize instead.
+function windowFit.SetBounds(roomWidth, roomHeight)
+    local maxWidth = math.max(LAYOUT.MIN_WIDTH, math.floor(roomWidth))
+    local maxHeight = math.max(LAYOUT.MIN_HEIGHT, math.floor(roomHeight))
+    if window.SetResizeBounds then
+        window:SetResizeBounds(LAYOUT.MIN_WIDTH, LAYOUT.MIN_HEIGHT, maxWidth, maxHeight)
+    elseif window.SetMinResize then
+        window:SetMinResize(LAYOUT.MIN_WIDTH, LAYOUT.MIN_HEIGHT)
+        if window.SetMaxResize then window:SetMaxResize(maxWidth, maxHeight) end
     end
 end
 
-function addon.SetWindowScale(scale)
-    addon.GetPreferences().windowScale = scale ~= 1 and scale or nil
-    if window then FitWindow(true) end
+-- The scale the window gets and the room it has. A screen too small for even the smallest window at the chosen
+-- scale shrinks the scale.
+function windowFit.Target()
+    local scale = addon.GetWindowScale() * LAYOUT.BASE_SCALE
+    local roomWidth, roomHeight = windowFit.Room(scale)
+    local fit = math.min(roomWidth / LAYOUT.MIN_WIDTH, roomHeight / LAYOUT.MIN_HEIGHT)
+    if fit < 1 then
+        scale = math.max(0.35, scale * fit)
+        roomWidth, roomHeight = windowFit.Room(scale)
+    end
+    return scale, roomWidth, roomHeight
 end
 
+-- Settings shows the size as numbers; it hears about every change, the corner grip's included.
+function windowFit.Changed()
+    if addon.OnWindowResized then addon.OnWindowResized() end
+end
+
+-- The chosen scale and size. A screen too small for the window shrinks its height first (down to the minimum),
+-- and only then the scale. While the grip is being dragged, the size is left alone.
+local function FitWindow(force)
+    local scale, roomWidth, roomHeight = windowFit.Target()
+    windowFit.SetBounds(roomWidth, roomHeight)
+    if window.sizing then return end
+    local width, height = windowFit.Size(scale, roomWidth, roomHeight)
+    local resized = math.abs(window:GetWidth() - width) > 0.5 or math.abs(window:GetHeight() - height) > 0.5
+    if resized then window:SetSize(width, height) end
+    if force or resized or math.abs(window:GetScale() - scale) > 0.001 then
+        window:SetScale(scale)
+        PlaceWindow()
+    end
+    return resized
+end
+
+-- The window's width and height, in its own units (they don't change with the scale), and the smallest and
+-- largest it can be on this screen. Works before the window is first opened, for Settings.
+function addon.GetWindowSize()
+    local scale, roomWidth, roomHeight = windowFit.Target()
+    local width, height = windowFit.Size(scale, roomWidth, roomHeight)
+    return width, height, LAYOUT.MIN_WIDTH, LAYOUT.MIN_HEIGHT, math.max(LAYOUT.MIN_WIDTH, math.floor(roomWidth)),
+        math.max(LAYOUT.MIN_HEIGHT, math.floor(roomHeight))
+end
+
+function windowFit.Apply()
+    if window then
+        FitWindow(true)
+        if window:IsShown() then UpdateView() end
+    end
+    windowFit.Changed()
+end
+
+-- Settings: a scale from 0.5 to 1.5 (50% to 150%), kept to whole percents.
+function addon.SetWindowScale(scale)
+    scale = tonumber(scale) or 1
+    scale = math.floor(math.max(windowFit.MIN_SCALE, math.min(windowFit.MAX_SCALE, scale)) * 100 + 0.5) / 100
+    addon.GetPreferences().windowScale = scale ~= 1 and scale or nil
+    windowFit.Apply()
+end
+
+-- Settings: a width and height typed in (nil keeps that side as it is). Kept between the minimum and the screen;
+-- returns the size the window got.
+function addon.SetWindowSize(width, height)
+    local currentWidth, currentHeight, minWidth, minHeight, maxWidth, maxHeight = addon.GetWindowSize()
+    width = math.floor(math.max(minWidth, math.min(maxWidth, tonumber(width) or currentWidth)) + 0.5)
+    height = math.floor(math.max(minHeight, math.min(maxHeight, tonumber(height) or currentHeight)) + 0.5)
+    addon.GetPreferences().windowSize = { width, height }
+    windowFit.Apply()
+    return width, height
+end
+
+-- Settings "Text size": the window's text from 80% to 120%, on top of the window scale.
+function addon.GetTextSizeRange()
+    return windowFit.MIN_TEXT, windowFit.MAX_TEXT
+end
+
+function addon.GetTextSize()
+    local size = tonumber(addon.GetPreferences().textSize)
+    if not size then return 1 end
+    return math.max(windowFit.MIN_TEXT, math.min(windowFit.MAX_TEXT, size))
+end
+
+-- Applies the saved Text size: at login (before the window exists) and whenever Settings changes it.
+function addon.ApplyTextSize()
+    local size = addon.GetTextSize()
+    if math.abs(size - theme.textScale) < 0.001 then return end
+    theme.SetTextScale(size)
+    theme.RefitText()
+    if not window then return end
+    if window.tagWidths then window.tagWidths = {} end
+    -- Fitted again on the next frame too, in case the client applies the new font size only when it draws.
+    C_Timer.After(0, function()
+        theme.RefitText()
+        if window.tagWidths then window.tagWidths = {} end
+        -- The Settings page's spacing follows its text, so it is laid out again.
+        if window.settingsPage then window.settingsPage:Rebuild() end
+        if window:IsShown() then UpdateView() end
+    end)
+end
+
+function addon.SetTextSize(size)
+    size = tonumber(size) or 1
+    size = math.floor(math.max(windowFit.MIN_TEXT, math.min(windowFit.MAX_TEXT, size)) * 100 + 0.5) / 100
+    addon.GetPreferences().textSize = size ~= 1 and size or nil
+    addon.ApplyTextSize()
+end
+
+-- Settings: puts the window back in the middle of the screen at its default size.
 function addon.ResetWindowPosition()
-    addon.GetPreferences().windowCenter = nil
-    if window then PlaceWindow() end
+    local preferences = addon.GetPreferences()
+    preferences.windowCenter, preferences.windowSize = nil, nil
+    windowFit.Apply()
 end
 
 local function CurrentSort()
@@ -216,6 +353,45 @@ local function OwnSpec(classToken, preferences)
     for _, tree in ipairs(class and class.specs or {}) do
         if tree.bisRole == preferences.pveRole then return tree end
     end
+end
+
+-- Browse "View as": the class and spec whose rules the Browse tabs and search follow, which is which gear counts as
+-- equippable, and the stamps, notes and tags. Nothing saved means your own character. Saved per character, apart
+-- from the class picked in By Class & Spec, which keeps its own.
+local viewAs = {}
+function viewAs.Spec()
+    local key = addon.GetPreferences().browseViewSpec
+    if type(key) ~= "string" then return nil end
+    return addon.GetSpecByKey(addon.renamedSpecs and addon.renamedSpecs[key] or key)
+end
+
+-- True when Browse follows another class, so your own character's rules (and green arrows) don't apply.
+function viewAs.OtherClass()
+    local spec = viewAs.Spec()
+    return spec ~= nil and spec.classToken ~= select(2, UnitClass("player"))
+end
+
+-- The class, guide and spec for Browse notes and stamps.
+function viewAs.Context()
+    local spec = viewAs.Spec()
+    if spec then return spec.classToken, spec.bisRole, spec end
+    local settings = addon.GetPreferences()
+    local _, classToken = UnitClass("player")
+    return classToken, settings.pveRole, OwnSpec(classToken, settings)
+end
+
+-- "Fury Warrior (you)" or another class's spec, in its class colour.
+function viewAs.Text()
+    local classToken, _, spec = viewAs.Context()
+    local own = viewAs.Spec() == nil
+    local name = spec and spec.title
+    if not name then
+        local class = addon.GetSpecClass(classToken)
+        name = class and class.name or "Your class"
+    end
+    local r, g, b = theme.ClassColor(classToken)
+    local text = ("|cff%02x%02x%02x%s|r"):format(math.floor(r * 255), math.floor(g * 255), math.floor(b * 255), name)
+    return own and (text .. " (you)") or text
 end
 
 -- Footer tickbox: catalogs and search show only gear the browsed class can use. On unless unticked.
@@ -414,11 +590,12 @@ local function ViewFilters()
     local profile = showingList and (ViewedProfile() or ActiveCustomList())
     local gearView = IsSpecView()
     local _, classToken = UnitClass("player")
-    -- By Class & Spec uses the class and spec picked in its sidebar. The Browse tabs and search always use
-    -- your own class; the class tickbox decides what they list.
+    -- By Class & Spec uses the class and spec picked in its sidebar. The Browse tabs and search use View as (your
+    -- own class unless you picked another); the class tickbox decides what they list.
     local spec = gearView and activeSpec or nil
-    local viewClass = spec and spec.classToken or classToken
-    local dualWield
+    local browseSpec = not gearView and not showingList and viewAs.OtherClass() and viewAs.Spec() or nil
+    local viewClass = spec and spec.classToken or browseSpec and browseSpec.classToken or classToken
+    local dualWield = browseSpec and addon.CanDualWield(browseSpec.classToken) or nil
     local shared = SharedFilters()
     if spec then
         -- The spec's own weapon setup: a one-hander counts for the off hand only for specs that dual wield, and a
@@ -450,6 +627,7 @@ local function ViewFilters()
         classToken = viewClass,
         -- Browse tabs and search: the class tickbox alone decides whether other classes' gear is listed.
         anyClass = not ClassGearOnly(),
+        otherClass = browseSpec ~= nil,
         dualWield = dualWield,
         -- Hunters hold a two-hander or two one-handers: each kind gets its own picks and its own section.
         splitWeapons = spec ~= nil and addon.SpecSplitsWeapons(spec),
@@ -459,18 +637,19 @@ local function ViewFilters()
     }
 end
 
--- Whether your class can use an item, for the Browse tabs and search.
+-- Whether the Browse class (yours, or the one picked in View as) can use an item, for the Browse tabs and search.
 local function UsableInView(item, inventory, filters)
     if filters.anyClass then return true end
     if not inventory.slots then
-        -- Tier tokens and other class-marked items: show only the ones your class can turn in or use.
-        local _, classToken = UnitClass("player")
+        -- Tier tokens and other class-marked items: show only the ones the class can turn in or use.
+        local classToken = filters.classToken
         local restriction = addon.GetClassRestriction(item.id)
         if restriction and addon.classBits[classToken] and bit.band(restriction, addon.classBits[classToken]) == 0 then
             return false
         end
         return addon.IsSetVisible(item, classToken)
     end
+    if filters.otherClass then return addon.CanClassUseGear(item, inventory, filters.classToken) end
     return inventory.usable and addon.IsSetVisible(item)
 end
 
@@ -515,10 +694,8 @@ local function NoteContext()
     if IsSpecView() and activeSpec then
         return activeSpec.classToken, activeSpec.bisRole, activeSpec
     end
-    -- The Browse tabs and search: badges follow your own spec.
-    local settings = addon.GetPreferences()
-    local _, classToken = UnitClass("player")
-    return classToken, settings.pveRole, OwnSpec(classToken, settings)
+    -- The Browse tabs and search: badges follow View as, which is your own spec unless you picked another.
+    return viewAs.Context()
 end
 
 local function GearRankTag(item, classToken, role)
@@ -825,8 +1002,22 @@ local function LayoutFilterRow()
         window.stageToggle:SetPoint("TOPLEFT", x, filterY)
         x = x + window.stageToggle:GetWidth() + 10
     end
+    -- The Browse tabs and search: View as comes first, so it's easy to see whose rules Browse follows.
+    local showViewAs = not showingList and not IsSpecView()
+    window.viewAs:SetShown(showViewAs)
+    window.viewAsLabel:SetShown(showViewAs)
+    if showViewAs then
+        window.viewAsLabel:ClearAllPoints()
+        window.viewAsLabel:SetPoint("LEFT", window, "TOPLEFT", x, filterY - 12)
+        x = x + window.viewAsLabel:GetStringWidth() + 8
+        window.viewAs:ClearAllPoints()
+        window.viewAs:SetPoint("TOPLEFT", x, filterY)
+        window.viewAs:OverrideText(viewAs.Text())
+        x = x + window.viewAs:GetWidth() + 18
+    end
     local visible = VisibleFilters()
-    window.filterBar:Layout(visible, x, filterY, LAYOUT.WINDOW_WIDTH - LAYOUT.MARGIN)
+    local syncWith = not showingList and (IsSpecView() and "spec" or "browse") or nil
+    window.filterBar:Layout(visible, x, filterY, LAYOUT.MARGIN, syncWith)
     window.filterBar:UpdateLabels(false, visible)
     window.slotStrip:Update(IsSpecView())
 end
@@ -909,23 +1100,33 @@ local function BodyTop()
 end
 
 -- Columns are measured from the right edge: action button, notes, tags, source, item level.
+-- In a narrow window Notes gives up width (down to LAYOUT.NOTES_MIN_WIDTH) so Item keeps LAYOUT.NAME_MIN_WIDTH;
+-- spare width in a wide window goes to Item.
 local function LayoutColumns(width)
     local visible = { level = true, source = not ShowsSourcePanel(), tags = true, notes = true }
+    local nameLeft = showingList and 42 or 6
+    local fixed = 6 + 30 + 12
+    for _, key in ipairs({ "notes", "tags", "source", "level" }) do
+        if visible[key] then fixed = fixed + columnByKey[key].width + 10 end
+    end
+    -- By Class & Spec has no boss panel, so its spare width goes to Notes rather than Item.
+    local notesWidth = columnByKey.notes.width + (IsSpecView() and 52 or 0)
+    fixed = fixed + notesWidth - columnByKey.notes.width
+    local short = LAYOUT.NAME_MIN_WIDTH - (width - fixed - nameLeft)
+    if short > 0 then notesWidth = math.max(LAYOUT.NOTES_MIN_WIDTH, notesWidth - short) end
     local right = width - 6 - 30 - 12
     for _, key in ipairs({ "notes", "tags", "source", "level" }) do
         local column = columnByKey[key]
         column.shown = visible[key]
         if column.shown then
-            local columnWidth = column.width
-            -- By Class & Spec has no boss panel, so its spare width goes to Notes rather than Item.
-            if key == "notes" and IsSpecView() then columnWidth = columnWidth + 52 end
+            local columnWidth = key == "notes" and notesWidth or column.width
             column.right = right
             column.left = right - columnWidth
             right = column.left - 10
         end
     end
     local name = columnByKey.name
-    name.shown, name.left, name.right = true, showingList and 42 or 6, right
+    name.shown, name.left, name.right = true, nameLeft, right
     layoutVersion = layoutVersion + 1
 end
 
@@ -1937,7 +2138,9 @@ function tokenView.ShowsUpgrades()
     if addon.GetPreferences().upgradeArrows == false then return false end
     if showingList then return not viewedCharacter and not customListID end
     if IsSpecView() then return activeSpec ~= nil and activeSpec.classToken == select(2, UnitClass("player")) end
-    return true
+    -- Browse viewed as another class or spec is not about your character.
+    local spec = viewAs.Spec()
+    return spec == nil or spec == OwnSpec(select(2, UnitClass("player")), addon.GetPreferences())
 end
 
 function tokenView.Toggle(item)
@@ -2599,6 +2802,154 @@ local function RestoreBrowserPage()
     end
 end
 
+-- The header's right side (Search everywhere, then the search box) gives the search box up to 120 less width when
+-- the tabs on the left would otherwise run into it: a narrow window or a large Text size.
+function windowFit.FitHeader()
+    local scope, search = window.searchScope, window.search
+    local left = 12 + 50 + 8 + window.wordmark:GetStringWidth() + 22
+    for _, tab in ipairs({ window.browseTab, window.listTab, window.settingsTab, window.helpTab }) do
+        left = left + tab:GetWidth() + 6
+    end
+    local scopeWidth = scope:IsShown() and (24 + scope.label:GetStringWidth() + 18) or 0
+    local room = window:GetWidth() - left - 16 - 40 - scopeWidth
+    search:SetWidth(math.max(140, math.min(260, math.floor(room))))
+    scope:ClearAllPoints()
+    scope:SetPoint("RIGHT", search, "LEFT", -(scope.label:GetStringWidth() + 18), 0)
+end
+
+-- Settings inside the window: the header's Settings tab (and right-click on the minimap button, /lq options) opens
+-- the same options as the game's AddOns panel on a Lootique page over the body, so the window stays open. The
+-- Browser and Wish list tabs close it.
+function windowFit.OpenSettings()
+    local page = window.settingsPage
+    if not page then
+        page = CreateFrame("Frame", nil, window)
+        window.settingsPage = page
+        page:SetPoint("TOPLEFT", 2, -LAYOUT.HEADER_HEIGHT)
+        page:SetPoint("BOTTOMRIGHT", -2, 2)
+        -- Above the body and its dropdowns, below the corner grip.
+        page:SetFrameLevel(window:GetFrameLevel() + 15)
+        page:EnableMouse(true)
+        page:Hide()
+        addon.CreateSettingsPage(page)
+    end
+    HideTooltip()
+    if noteEditor then noteEditor:Hide() end
+    if exportDialog then exportDialog:Hide() end
+    addon.CloseCustomListNameDialog()
+    if confirmDialog then confirmDialog:Hide() end
+    window.search:ClearFocus()
+    page:Show()
+    window.search:Hide()
+    window.searchHint:Hide()
+    window.searchScope:Hide()
+    window.browseTab:SetActive(false)
+    window.listTab:SetActive(false)
+    window.settingsTab:SetActive(true)
+end
+
+function windowFit.SettingsShown()
+    return window ~= nil and window.settingsPage ~= nil and window.settingsPage:IsShown()
+end
+
+-- Back to the Browser or the Wish list. The caller's UpdateView puts back the tabs and Search everywhere.
+function windowFit.CloseSettings()
+    if not windowFit.SettingsShown() then return end
+    window.settingsPage:Hide()
+    window.settingsTab:SetActive(false)
+    window.search:Show()
+    window.searchHint:Show()
+end
+
+function addon.OpenSettings()
+    if not window or not window:IsShown() then addon.OpenWindow() end
+    windowFit.OpenSettings()
+end
+
+-- The results' columns and their header buttons, for the window's width. Also runs while the window is resized.
+function windowFit.LayoutResults()
+    local width = window:GetWidth() - (window.resultsInset or 0)
+    window.columnHeader:SetWidth(width)
+    LayoutColumns(width)
+    window.columnHeader:PlaceRules()
+    for _, column in ipairs(columns) do
+        local button = window.headers[column.key]
+        button:SetShown(column.shown)
+        if column.shown then
+            button:ClearAllPoints()
+            button:SetPoint("TOPLEFT", window.columnHeader, "TOPLEFT", column.left, 0)
+            button:SetSize(column.right - column.left, 24)
+            button:GetFontString():SetJustifyH(column.align or "LEFT")
+        end
+    end
+    window.slotStrip:FitHint()
+    window.filterBar:FitSync()
+    windowFit.FitHeader()
+end
+
+-- While the corner grip is dragged, the columns follow at most every TIMING.RESIZE_SECONDS, and only the rows on
+-- screen are laid out again: the list itself is not rebuilt.
+function windowFit.Relayout()
+    windowFit.pending = false
+    if not window:IsShown() or not window.resultsInset then return end
+    windowFit.LayoutResults()
+    window.scroll:ForEachFrame(function(row)
+        if row.item then
+            LayoutRow(row)
+            UpdateRowItem(row)
+        end
+    end)
+end
+
+function windowFit.OnSizeChanged()
+    if windowFit.pending or not window:IsShown() then return end
+    windowFit.pending = true
+    C_Timer.After(TIMING.RESIZE_SECONDS, windowFit.Relayout)
+end
+
+-- The corner grip: drag to resize. The size is saved per character when you let go.
+function windowFit.CreateGrip()
+    local grip = CreateFrame("Button", nil, window)
+    window.resizeGrip = grip
+    grip:SetSize(16, 16)
+    grip:SetPoint("BOTTOMRIGHT", -3, 3)
+    grip:SetFrameLevel(window:GetFrameLevel() + 20)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    grip:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        HideTooltip()
+        window.sizing = true
+        window:StartSizing("BOTTOMRIGHT")
+    end)
+    grip:SetScript("OnMouseUp", function() windowFit.StopSizing() end)
+    grip:SetScript("OnEnter", function(self)
+        OwnTooltip(self)
+        GameTooltip:SetText("Drag to resize")
+        GameTooltip:AddLine("Settings can put it back to its default size.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    grip:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+    window:SetScript("OnSizeChanged", windowFit.OnSizeChanged)
+end
+
+function windowFit.StopSizing()
+    if not window.sizing then return end
+    window.sizing = nil
+    window:StopMovingOrSizing()
+    if window.SetUserPlaced then window:SetUserPlaced(false) end
+    local width, height = window:GetWidth(), window:GetHeight()
+    if width and height and width > 0 and height > 0 then
+        addon.GetPreferences().windowSize = { math.floor(width + 0.5), math.floor(height + 0.5) }
+    end
+    SaveWindowPosition()
+    -- Sizing anchors the window by a corner; put it back on its saved centre, at the saved size.
+    FitWindow(true)
+    windowFit.Relayout()
+    windowFit.Changed()
+end
+
 UpdateView = function()
     -- Every Browser page outside By Class & Spec belongs to a catalog tab.
     if not browsingSpec and not activeCategory then activeCategory = addon.categories[1] end
@@ -2619,7 +2970,8 @@ UpdateView = function()
     window.browseTab:SetActive(browsing)
     window.listTab:SetActive(showingList)
     window.navBar:SetShown(browsing)
-    addon.SetBrowserFilterScope(showingList and "list" or "browse")
+    -- By Class & Spec keeps its own filters, apart from the Browse tabs and search.
+    addon.SetBrowserFilterScope(showingList and "list" or specView and "spec" or "browse")
     for _, tab in ipairs(window.navTabs) do
         local active = (tab.spec and specView)
             or (tab.category and not gearView and activeCategory == tab.category)
@@ -2627,6 +2979,13 @@ UpdateView = function()
     end
     window.searchScope:SetShown(browsing)
     window.searchScope:SetChecked(searchAll)
+    -- The Settings page stays over the body while the window redraws behind it (a new scale, an item loading).
+    if windowFit.SettingsShown() then
+        window.browseTab:SetActive(false)
+        window.listTab:SetActive(false)
+        window.searchScope:Hide()
+    end
+    windowFit.FitHeader()
 
     LayoutFilterRow()
 
@@ -2644,23 +3003,11 @@ UpdateView = function()
     window.sourcePanel:SetShown(sourcePanelShown)
     window.sourcePanel:SetPoint("TOPRIGHT", -2, top)
     window.results:SetPoint("BOTTOMRIGHT", -right, LAYOUT.FOOTER_HEIGHT + 6)
-    local resultsWidth = LAYOUT.WINDOW_WIDTH - left - right - 20
+    window.resultsInset = left + right + 20
     window.listHeader:SetShown(showingList)
     window.columnHeader:ClearAllPoints()
     window.columnHeader:SetPoint("TOPLEFT", window.results, "TOPLEFT", 0, showingList and -HEIGHTS.listHeader or 0)
-    window.columnHeader:SetWidth(resultsWidth)
-    LayoutColumns(resultsWidth)
-    window.columnHeader:PlaceRules()
-    for _, column in ipairs(columns) do
-        local button = window.headers[column.key]
-        button:SetShown(column.shown)
-        if column.shown then
-            button:ClearAllPoints()
-            button:SetPoint("TOPLEFT", window.columnHeader, "TOPLEFT", column.left, 0)
-            button:SetSize(column.right - column.left, 24)
-            button:GetFontString():SetJustifyH(column.align or "LEFT")
-        end
-    end
+    windowFit.LayoutResults()
 
     -- Footer: Hide saved and the Add to list while browsing.
     local custom = ActiveCustomList()
@@ -2672,7 +3019,7 @@ UpdateView = function()
     local classOnly = window.classOnly
     classOnly:SetShown(browsing and not gearView)
     if classOnly:IsShown() then
-        local class = addon.GetSpecClass(select(2, UnitClass("player")))
+        local class = addon.GetSpecClass(ViewFilters().classToken)
         classOnly.className = class and class.name or "your class"
         classOnly:SetHitRectInsets(0, -classOnly.label:GetStringWidth() - 4, 0, 0)
         classOnly:SetChecked(ClassGearOnly())
@@ -2698,6 +3045,7 @@ UpdateView = function()
 end
 
 SwitchView = function(toList)
+    windowFit.CloseSettings()
     CancelPendingSearch()
     searchByView[showingList and "list" or "browse"] = window.search:GetText()
     showingList = toList
@@ -2874,6 +3222,7 @@ do
         logo:SetPoint("LEFT", 12, 0)
         logo:SetTexture("Interface\\AddOns\\Lootique\\Media\\Lootique")
         local title = theme.Label(header, "Wordmark", colors.accent)
+        window.wordmark = title
         title:SetPoint("LEFT", logo, "RIGHT", 8, 0)
         title:SetShadowColor(0, 0, 0, 0.9)
         title:SetShadowOffset(2, -2)
@@ -2883,7 +3232,8 @@ do
         window.browseTab:SetPoint("LEFT", title, "RIGHT", 22, -1)
         window.listTab = theme.CreateTab(header, "Wish list (0)", "Tab", function() SwitchView(true) end, "roller")
         window.listTab:SetPoint("LEFT", window.browseTab, "RIGHT", 6, 0)
-        local settings = theme.CreateTab(header, "Settings", "Tab", function() addon.OpenSettings() end, "roller")
+        local settings = theme.CreateTab(header, "Settings", "Tab", function() windowFit.OpenSettings() end, "roller")
+        window.settingsTab = settings
         settings:SetPoint("LEFT", window.listTab, "RIGHT", 6, 0)
         -- Handy clicks that are easy to miss, on hover (or click) of a small "?".
         local help
@@ -2907,6 +3257,7 @@ do
             GameTooltip:Show()
         end
         help = theme.CreateTab(header, "?", "Tab", ShowHelp, "roller")
+        window.helpTab = help
         help:SetPoint("LEFT", settings, "RIGHT", 6, 0)
         help:HookScript("OnEnter", ShowHelp)
         help:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -3045,6 +3396,47 @@ do
         -- Above the row's parchment, which would otherwise cover parts of them (see CreateBrowserFilterBar).
         window.stageToggle:SetFrameLevel(row:GetFrameLevel() + 2)
 
+        -- Browse tabs and search: View as, any class and spec from By Class & Spec, or your own character.
+        window.viewAsLabel = theme.RowLabel(row, "Small", colors.ink)
+        window.viewAsLabel:SetText("VIEW AS")
+        local viewAsMenu = CreateFrame("DropdownButton", nil, window, "WowStyle1DropdownTemplate")
+        window.viewAs = viewAsMenu
+        viewAsMenu:SetSize(190, 24)
+        viewAsMenu:SetFrameLevel(row:GetFrameLevel() + 3)
+        local function PickViewAs(spec)
+            addon.GetPreferences().browseViewSpec = spec and spec.key or nil
+            ClearFocusedItem()
+            UpdateView()
+        end
+        viewAsMenu:SetupMenu(function(_, root)
+            root:CreateTitle("View Browse as")
+            local saved = addon.GetPreferences().browseViewSpec
+            root:CreateRadio("Your character", function() return addon.GetPreferences().browseViewSpec == nil end,
+                function() PickViewAs(nil) end)
+            root:CreateDivider()
+            for _, class in ipairs(addon.GetSpecClasses()) do
+                local r, g, b = theme.ClassColor(class.token)
+                local label = ("|cff%02x%02x%02x%s|r"):format(math.floor(r * 255), math.floor(g * 255), math.floor(b * 255),
+                    class.name)
+                local picked = false
+                for _, spec in ipairs(class.specs) do picked = picked or spec.key == saved end
+                local menu = root:CreateButton(picked and (label .. " \226\128\162") or label)
+                for _, spec in ipairs(class.specs) do
+                    menu:CreateRadio(spec.title, function() return addon.GetPreferences().browseViewSpec == spec.key end,
+                        function() PickViewAs(spec) end)
+                end
+            end
+            root:SetScrollMode(400)
+        end)
+        viewAsMenu:HookScript("OnEnter", function(self)
+            OwnTooltip(self)
+            GameTooltip:SetText("View as")
+            GameTooltip:AddLine("Browse the loot as another class and spec: which gear it can equip, and its stamps and"
+                .. " notes. Your wish list and green arrows stay about your own character.", 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        viewAsMenu:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+
         -- By Class & Spec: one toggle per slot, any mix at once. All slots clears the picks.
         local strip = CreateFrame("Frame", nil, window)
         window.slotStrip = strip
@@ -3088,6 +3480,15 @@ do
                 strip.buttons[#strip.buttons + 1] = button
             end
         end
+        -- The hint only shows when the window is wide enough for it next to the slot buttons.
+        function strip:FitHint()
+            if not self:IsShown() then return end
+            local used = LAYOUT.MARGIN + self.allButton:GetWidth()
+            for _, button in ipairs(self.buttons) do
+                if button:IsShown() then used = used + 4 + button:GetWidth() end
+            end
+            self.hint:SetShown(used + 16 + self.hint:GetStringWidth() + LAYOUT.MARGIN <= window:GetWidth() - 4)
+        end
         function strip:Update(shown)
             self:SetShown(shown)
             if not shown then return end
@@ -3107,6 +3508,7 @@ do
                     previous = button
                 end
             end
+            self:FitHint()
         end
     end
 
@@ -3374,7 +3776,8 @@ do
         local destination = CreateFrame("DropdownButton", nil, footer, "WowStyle1DropdownTemplate")
         window.destination = destination
         destination:SetSize(230, 24)
-        destination:SetPoint("RIGHT", -LAYOUT.MARGIN, 0)
+        -- Clear of the resize grip in the corner.
+        destination:SetPoint("RIGHT", -(LAYOUT.MARGIN + 14), 0)
         destination:SetDefaultText("Add to: " .. CharacterListName())
         destination:SetupMenu(function(_, root)
             root:CreateTitle("Add to")
@@ -3436,6 +3839,7 @@ do
         window:SetToplevel(true)
         window:SetClampedToScreen(true)
         window:SetMovable(true)
+        window:SetResizable(true)
         window:EnableMouse(true)
         window:RegisterForDrag("LeftButton")
         -- Lootique saves the position itself (per character, in UIParent units), so the client's layout cache
@@ -3448,7 +3852,9 @@ do
             SaveWindowPosition()
         end)
         window:SetScript("OnHide", function()
-            window:StopMovingOrSizing()
+            if window.sizing then windowFit.StopSizing() else window:StopMovingOrSizing() end
+            -- The window opens on the Browser or the Wish list again, not on Settings.
+            windowFit.CloseSettings()
             SaveBrowserPage()
             if window.search then window.search:ClearFocus() end
             if noteEditor then noteEditor:Hide() end
@@ -3518,6 +3924,7 @@ do
             SelectSpecView(true)
         end)
         emptyList:Hide()
+        windowFit.CreateGrip()
         FitWindow(true)
     end
 end
@@ -3614,6 +4021,8 @@ end)
 function addon.OpenWindow(toWishList)
     if not currentCharacter then addon.RegisterCurrentCharacter() end
     if not window then CreateWindow() end
+    -- Asked for the Browser or the Wish list by name: leave the Settings page.
+    if toWishList ~= nil then windowFit.CloseSettings() end
     releaseGeneration = releaseGeneration + 1
     hideSaved = addon.GetPreferences().hideSaved == true
     searchAll = addon.GetPreferences().searchAll ~= false
