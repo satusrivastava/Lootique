@@ -3,11 +3,13 @@ local _, addon = ...
 -- Each spec: key, name in the sidebar, role (which stats it wants), guide (BisGuides.lua; defaults to the spec's own key),
 -- weapon setup (how it holds its weapons, below) and title (the name in sentences, such as "BiS for Resto Shaman":
 -- always with the class, since Restoration or Protection alone could be either of two classes).
+-- weaponTypes: the only one-handed weapon types the spec fights with (Backstab needs a dagger).
 -- audience: what stamps say instead of the title, for the classes with one DPS view ("BiS for DPS" in the Mage
 -- view, not "BiS for Mage").
 -- group joins specs that often rank the same gear (see addon.GetStampAudience below).
 -- Pure damage classes have one DPS view: their specs want the same gear, and the few items only one spec
--- wants say so in their notes. Rogues pick a weapon build instead of a talent spec.
+-- wants say so in their notes. Rogues pick the attack they build around, which decides their weapons: Backstab
+-- needs daggers, Sinister Strike hits hardest with swords, maces and fist weapons.
 local classTrees = {
     { "DRUID", "Druid", {
         { key = "balance", name = "Balance", title = "Balance Druid", role = "caster", weapons = "staffOrOffHand" },
@@ -35,10 +37,10 @@ local classTrees = {
         { key = "shadow", name = "Shadow", title = "Shadow Priest", role = "caster", weapons = "staffOrOffHand" },
     } },
     { "ROGUE", "Rogue", {
-        { key = "dagger", name = "Dagger", title = "Dagger Rogue", role = "melee", weapons = "dualWield", weaponType = "dagger",
-            group = "rogue" },
-        { key = "sword", name = "Sword", title = "Sword Rogue", role = "melee", weapons = "dualWield", weaponType = "sword",
-            group = "rogue" },
+        { key = "backstab", name = "Backstab", title = "Backstab Rogue", role = "melee", weapons = "dualWield",
+            weaponTypes = { "dagger" }, group = "rogue" },
+        { key = "sinister-strike", name = "Sinister Strike", title = "Sinister Strike Rogue", role = "melee",
+            weapons = "dualWield", weaponTypes = { "sword", "mace", "fist" }, group = "rogue" },
     } },
     { "SHAMAN", "Shaman", {
         { key = "elemental", name = "Elemental", title = "Ele Shaman", role = "caster", weapons = "staffOrOffHand" },
@@ -52,25 +54,40 @@ local classTrees = {
     { "WARRIOR", "Warrior", {
         { key = "arms", name = "Arms", title = "Arms Warrior", role = "melee", weapons = "twoHand", group = "warrior" },
         { key = "fury", name = "Fury", title = "Fury Warrior", role = "melee", guide = "warrior-dps", weapons = "dualWield",
-            group = "warrior" },
+            weaponTypes = { "axe", "mace", "sword", "fist" }, group = "warrior" },
         { key = "protection", name = "Protection", title = "Prot Warrior", role = "tank", weapons = "shield", group = "tanks" },
     } },
 }
 
--- Spec keys before 0.10.30, for saved choices: the DPS views took over the talent specs of Hunters, Mages and
+-- Old spec keys, for saved choices: in 0.10.30 the DPS views took over the talent specs of Hunters, Mages and
 -- Warlocks, Holy / Disc took over both Priest healing specs, and Rogues went from talent specs to weapon builds
--- (Combat is usually played with swords, Assassination and Subtlety with daggers).
+-- (Combat is usually played with swords, Assassination and Subtlety with daggers). In 1.1.0 the Dagger and Sword
+-- builds became Backstab and Sinister Strike.
 addon.renamedSpecs = {
     ["hunter-beast-mastery"] = "hunter-dps", ["hunter-marksmanship"] = "hunter-dps", ["hunter-survival"] = "hunter-dps",
     ["mage-arcane"] = "mage-dps", ["mage-fire"] = "mage-dps", ["mage-frost"] = "mage-dps",
     ["warlock-affliction"] = "warlock-dps", ["warlock-demonology"] = "warlock-dps",
     ["warlock-destruction"] = "warlock-dps", ["priest-discipline"] = "priest-healing", ["priest-holy"] = "priest-healing",
-    ["rogue-assassination"] = "rogue-dagger", ["rogue-subtlety"] = "rogue-dagger", ["rogue-combat"] = "rogue-sword",
+    ["rogue-assassination"] = "rogue-backstab", ["rogue-subtlety"] = "rogue-backstab",
+    ["rogue-combat"] = "rogue-sinister-strike", ["rogue-dagger"] = "rogue-backstab", ["rogue-sword"] = "rogue-sinister-strike",
 }
 
 -- What a stamp says when every spec of a group that can use an item ranks it the same: "Great for DPS" for Arms
 -- and Fury alike, "Great for Tanks" or "Great for Healers" across classes.
 local groupNames = { warrior = "DPS", rogue = "DPS", tanks = "Tanks", healers = "Healers" }
+local weaponClass = Enum and Enum.ItemClass and Enum.ItemClass.Weapon or 2
+local subclassEnum = Enum and Enum.ItemWeaponSubclass or {}
+local weaponSubclasses = {
+    axe = subclassEnum.Axe1H or 0, mace = subclassEnum.Mace1H or 4, sword = subclassEnum.Sword1H or 7,
+    fist = subclassEnum.Unarmed or 13, dagger = subclassEnum.Dagger or 15,
+}
+local function WeaponTypeSet(names)
+    if not names then return nil end
+    local set = {}
+    for _, name in ipairs(names) do set[weaponSubclasses[name]] = true end
+    return set
+end
+
 local classes, classesByToken, specsByKey, specsByGuide, specsByGroup = {}, {}, {}, {}, {}
 for _, classData in ipairs(classTrees) do
     local token, name, trees = unpack(classData)
@@ -81,8 +98,8 @@ for _, classData in ipairs(classTrees) do
     for _, tree in ipairs(trees) do
         local specKey = token:lower() .. "-" .. tree.key
         local spec = { key = specKey, name = tree.name, title = tree.title or tree.name, classToken = token,
-            role = tree.role, bisRole = tree.guide or specKey, weapons = tree.weapons, weaponType = tree.weaponType,
-            group = tree.group, audience = tree.audience }
+            role = tree.role, bisRole = tree.guide or specKey, weapons = tree.weapons,
+            weaponTypes = WeaponTypeSet(tree.weaponTypes), group = tree.group, audience = tree.audience }
         class.specs[#class.specs + 1] = spec
         specsByKey[specKey] = spec
         specsByGuide[spec.bisRole] = spec
@@ -113,12 +130,7 @@ end
 local slotExcluded = { bag = true, shirt = true, tabard = true }
 local meleeRoles = { melee = true, feral = true, hunter = true }
 local tankRoles = { tank = true, paladinTank = true, feral = true }
-local weaponClass = Enum and Enum.ItemClass and Enum.ItemClass.Weapon or 2
-local wandSubclass = Enum and Enum.ItemWeaponSubclass and Enum.ItemWeaponSubclass.Wand or 19
-local weaponSubclasses = {
-    dagger = Enum and Enum.ItemWeaponSubclass and Enum.ItemWeaponSubclass.Dagger or 15,
-    sword = Enum and Enum.ItemWeaponSubclass and Enum.ItemWeaponSubclass.Sword1H or 7,
-}
+local wandSubclass = subclassEnum.Wand or 19
 
 -- Weapon setups: what each spec may hold in its main hand and its off hand. A spec without an off hand list
 -- (a two-hander) gets no Off Hand slot in By Class & Spec.
@@ -152,9 +164,17 @@ function addon.FitsSpecWeapons(inventory, spec)
     local setup = spec and weaponSetups[spec.weapons]
     if not handLocations[location] or not setup then return true end
     if not (setup.main[location] or (setup.off and setup.off[location])) then return false end
-    local subclass = spec.weaponType and weaponSubclasses[spec.weaponType]
-    if subclass and inventory.classID == weaponClass and inventory.subclassID ~= subclass then return false end
+    if spec.weaponTypes and inventory.classID == weaponClass and not spec.weaponTypes[inventory.subclassID] then
+        return false
+    end
     return true
+end
+
+-- Whether the spec fights with a weapon type (an item subclass). Specs without a list take any their class can use.
+function addon.SpecHoldsWeaponType(spec, subclass)
+    if not spec then return false end
+    if spec.weaponTypes then return spec.weaponTypes[subclass] == true end
+    return addon.ClassUsesWeapon(subclass, spec.classToken)
 end
 
 -- Whether the spec uses a slot at all: two-handers have no off hand and only Hunters use ammo.
@@ -173,28 +193,42 @@ function addon.SpecSplitsWeapons(spec)
     return spec ~= nil and spec.weapons == "twoHandOrDual"
 end
 
--- The spec view's rows with the melee weapons moved under two headings, two-handers first, each in its own
--- order. Other slots keep their places above them. Rows without both kinds stay as they are.
-function addon.SplitWeaponSections(items)
-    local others, twoHanders, oneHanders = {}, {}, {}
-    for _, item in ipairs(items) do
-        local location = addon.GetInventoryInfo(item.id).equipLoc
-        if location == TWO_HAND then
-            twoHanders[#twoHanders + 1] = item
-        elseif location == ONE_HAND or location == MAIN_HAND or location == OFF_HAND then
-            oneHanders[#oneHanders + 1] = item
-        else
-            others[#others + 1] = item
+-- Weapon sections in By Class & Spec: Hunters' two-handers and one-handers, and the main hand and off hand picks
+-- of Fury Warriors and Rogues (each weapon in the hand its rank is for).
+local weaponSections = {
+    split = {
+        { title = "Two-handers", subtitle = "One weapon in both hands" },
+        { title = "One-handers", subtitle = "A weapon in each hand" },
+    },
+    hands = {
+        { title = "Main hand", subtitle = "Slow weapons with big hits first" },
+        { title = "Off hand", subtitle = "Fast weapons first" },
+    },
+}
+
+-- The spec view's rows with the melee weapons moved under two headings, each in its own order. sectionOf gives a
+-- row's section (1 or 2) or nil for other slots, which keep their places above them. Rows without both sections
+-- stay as they are.
+function addon.SplitWeaponSections(items, kind, sectionOf)
+    if not sectionOf then
+        sectionOf = function(item)
+            local location = addon.GetInventoryInfo(item.id).equipLoc
+            if location == TWO_HAND then return 1 end
+            if location == ONE_HAND or location == MAIN_HAND or location == OFF_HAND then return 2 end
         end
     end
-    if #twoHanders == 0 or #oneHanders == 0 then return items end
+    local others, sections = {}, { {}, {} }
+    for _, item in ipairs(items) do
+        local section = sections[sectionOf(item) or 0]
+        if section then section[#section + 1] = item else others[#others + 1] = item end
+    end
+    if #sections[1] == 0 or #sections[2] == 0 then return items end
     local elements = others
-    elements[#elements + 1] = { isHeader = true, title = "Two-handers", subtitle = "One weapon in both hands",
-        count = #twoHanders }
-    for _, item in ipairs(twoHanders) do elements[#elements + 1] = item end
-    elements[#elements + 1] = { isHeader = true, title = "One-handers", subtitle = "A weapon in each hand",
-        count = #oneHanders }
-    for _, item in ipairs(oneHanders) do elements[#elements + 1] = item end
+    for index, heading in ipairs(weaponSections[kind or "split"]) do
+        elements[#elements + 1] = { isHeader = true, title = heading.title, subtitle = heading.subtitle,
+            count = #sections[index] }
+        for _, item in ipairs(sections[index]) do elements[#elements + 1] = item end
+    end
     return elements
 end
 
@@ -216,7 +250,7 @@ end
 -- Who a stamp is for, in words. The stamp is always your spec's own rank; the words say whose gear it is. A pick
 -- that another spec of the group also makes names the group ("Great for Healers" on a necklace every healer's
 -- guide lists, even where one ranks it BiS and another Great). A pick no other spec of the group makes names
--- the spec in full ("Great for Fury Warrior" on a one-hander Arms can't hold, "Great for Dagger Rogue" on
+-- the spec in full ("Great for Fury Warrior" on a one-hander Arms can't hold, "Great for Backstab Rogue" on
 -- dagger skill gloves).
 function addon.GetStampAudience(item, spec, tag)
     if not spec then return nil end

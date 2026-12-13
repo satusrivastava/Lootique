@@ -2,7 +2,7 @@ local _, addon = ...
 
 -- Saved data -------------------------------------------------------------------------------------
 -- Every saved table carries a schema version, so later changes to its shape migrate once, in order.
-local SCHEMA_VERSION = 6
+local SCHEMA_VERSION = 7
 
 -- 0.10.28 gave a few catalogs plain names. Saved items carry the name of the catalog (and page) they came
 -- from, so the old names are swapped on every list: this character's, the alts' copies and the custom lists.
@@ -27,18 +27,22 @@ function addon.RenameSavedCatalogs(items)
     end
 end
 
--- 0.10.30 merged and renamed some specs (SpecBrowser.lua addon.renamedSpecs). A saved spec choice moves to its new
--- view, and the guide it follows moves with it. A Rogue saved before then with a guide but no spec gets Daggers,
--- the first build in the list.
+-- 0.10.30 merged and renamed some specs, and 1.1.0 renamed the Rogue builds (SpecBrowser.lua addon.renamedSpecs).
+-- A saved spec choice moves to its new view, and the guide it follows moves with it; a guide saved without a spec
+-- moves too. A Rogue saved before 0.10.30 with a guide but no spec gets Backstab, the first build in the list.
 function addon.MigrateSpecChoice(holder, specField, guideField)
     if type(holder) ~= "table" then return end
     local specKey = holder[specField]
     if type(specKey) == "string" and addon.renamedSpecs[specKey] then specKey = addon.renamedSpecs[specKey] end
     local spec = type(specKey) == "string" and addon.GetSpecByKey(specKey)
+    local guide = holder[guideField]
     if spec then
         holder[specField], holder[guideField] = spec.key, spec.bisRole
-    elseif holder[guideField] == "rogue-dps" then
-        holder[guideField] = "rogue-dagger"
+    elseif guide == "rogue-dps" then
+        holder[guideField] = "rogue-backstab"
+    elseif type(guide) == "string" and addon.renamedSpecs[guide] then
+        local renamed = addon.GetSpecByKey(addon.renamedSpecs[guide])
+        if renamed then holder[guideField] = renamed.bisRole end
     end
 end
 
@@ -97,8 +101,9 @@ function addon.MigrateSavedData()
         -- 0.10.29: By Class & Spec is PvE only (PvP became item notes), so the PvE / PvP choice is gone.
         data.settings.bisFocus = nil
     end
-    if version < 6 and type(data.settings) == "table" then
+    if version < 7 and type(data.settings) == "table" then
         -- 0.10.30: one DPS view for Hunters, Mages and Warlocks, Holy / Disc for Priests, weapon builds for Rogues.
+        -- 1.1.0: the Rogue builds Dagger and Sword became Backstab and Sinister Strike.
         addon.MigrateSpecChoice(data.settings, "slotSpecKey", "pveRole")
         local page = data.settings.browserPage
         if type(page) == "table" and type(page.spec) == "string" then
@@ -110,7 +115,7 @@ function addon.MigrateSavedData()
         if type(profile) == "table" then
             if rosterVersion < 4 then addon.RenameSavedCatalogs(profile.items) end
             if rosterVersion < 5 then profile.bisFocus = nil end
-            if rosterVersion < 6 then addon.MigrateSpecChoice(profile, "specKey", "pveRole") end
+            if rosterVersion < 7 then addon.MigrateSpecChoice(profile, "specKey", "pveRole") end
         end
     end
     data.version = SCHEMA_VERSION

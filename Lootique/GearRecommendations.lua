@@ -107,9 +107,10 @@ function addon.GetGearRecommendation(item, inventory, stats, details, classToken
     local quality = math.min(details and details.quality or 0, 5)
     local base = ScoreStats(stats, roleWeights[role], stamina) + quality + ScoreWeapon(inventory, slot, stats, role)
 
-    -- Guide picks outrank everything else, by the guide's rank and then its own order.
-    local guide, _, rank, order = addon.GetCuratedPveTag(item.id, classToken, spec and spec.bisRole)
-    if guide then return 6000 - rank * 1000 - math.min(order, 999) + base * 0.001, "curated" end
+    -- Guide picks outrank everything else, by the guide's rank and then its own order. One-handers ranked per hand
+    -- also say which hand ("main" or "off").
+    local guide, _, rank, order, hand = addon.GetCuratedPveTag(item.id, classToken, spec and spec.bisRole)
+    if guide then return 6000 - rank * 1000 - math.min(order, 999) + base * 0.001, "curated", hand end
 
     if not addon.CanUseSpecItem(item, inventory, setup) then return nil end
     if stats.specializedResistance then return math.max(base, 6), "role" end

@@ -453,6 +453,8 @@ local function ViewFilters()
         dualWield = dualWield,
         -- Hunters hold a two-hander or two one-handers: each kind gets its own picks and its own section.
         splitWeapons = spec ~= nil and addon.SpecSplitsWeapons(spec),
+        -- Fury Warriors and Rogues rank each hand apart: main hand and off hand picks in their own sections.
+        handSections = spec ~= nil and addon.RanksWeaponHands(spec.bisRole),
         destination = DestinationItems(),
     }
 end
@@ -523,7 +525,8 @@ local function GearRankTag(item, classToken, role)
     if not classToken or not addon.GetInventoryInfo(item.id).slots then return end
     -- Settings can hide stamps everywhere but By Class & Spec, where the stamps are the point of the page.
     if addon.GetPreferences().guideStamps == false and not IsSpecView() then return end
-    -- The third value: the guide ranks it below BiS but it is one of the spec's best for PvP.
+    -- The third value: the guide ranks it below BiS but it is one of the spec's best for PvP. The fourth: the hand
+    -- a one-hander is ranked for.
     return addon.GetGearStamp(item.id, classToken, role)
 end
 
@@ -572,12 +575,20 @@ function noteCell.StampsShown()
     return IsSpecView() or addon.GetPreferences().guideStamps ~= false
 end
 
+-- The hand a one-hander's stamp is for, as "off hand", outside By Class & Spec (its Main hand and Off hand headings
+-- already say it there).
+function noteCell.HandWords(hand)
+    return hand and not IsSpecView() and addon.handWords[hand] or nil
+end
+
 local function NoteText(item)
     local classToken, role, spec = NoteContext()
-    local tag, detail, pvpPick = GearRankTag(item, classToken, role)
+    local tag, detail, pvpPick, hand = GearRankTag(item, classToken, role)
     local school
     school, detail = noteCell.SchoolNote(item, classToken, tag, detail)
     local text = tag or ""
+    local handWords = tag and noteCell.HandWords(hand)
+    if handWords then text = text .. " " .. handWords end
     if school then text = text == "" and school or (text .. " " .. school) end
     if detail and detail ~= "" and detail ~= tag then text = text == "" and detail or (text .. " · " .. detail) end
     if pvpPick then text = text .. " · " .. PVP_PICK_NOTE end
@@ -935,7 +946,7 @@ end
 -- Badge text and note text for the Notes column. The badge appears only on items with a BiS note.
 local function NoteParts(item)
     local classToken, role, spec = NoteContext()
-    local tag, detail, pvpPick = GearRankTag(item, classToken, role)
+    local tag, detail, pvpPick, hand = GearRankTag(item, classToken, role)
     local rewards = not tag and tokenView.children[item]
     if rewards then
         -- A token shows its best reward's stamp for your spec, and that reward's name.
@@ -965,10 +976,15 @@ local function NoteParts(item)
         parts[#parts + 1] = addon.GetPvpNote(item, classToken, spec)
     end
     -- A stamp with nothing to say says who it's for, so no stamp sits beside blank parchment: "Good for DPS" when
-    -- another spec of the group picks it too, "Good for Fury Warrior" when it's Fury's own pick.
+    -- another spec of the group picks it too, "Good for Fury Warrior" when it's Fury's own pick. A one-hander's
+    -- stamp names its hand first, in the same ink: "BiS off hand for Fury Warrior", or "BiS off hand · PvP rank 14".
+    local handWords = tag and noteCell.HandWords(hand)
     if tag and #parts == 0 then
         owner = noteCell.StampOwner(classToken, role, spec, item, tag)
-        if owner then parts[1] = theme.ColorCode(colors.ink) .. owner .. "|r" end
+        local words = handWords and owner and (handWords .. " " .. owner) or handWords or owner
+        if words then parts[1] = theme.ColorCode(colors.ink) .. words .. "|r" end
+    elseif handWords then
+        table.insert(parts, 1, theme.ColorCode(colors.ink) .. handWords .. "|r")
     end
     return tag, table.concat(parts, SEPARATOR), owner
 end
@@ -1998,23 +2014,33 @@ Refresh = function(retainScroll)
                         if matches or noteMatches then items[#items + 1] = item end
                     elseif stats then
                         local inventory = addon.GetInventoryInfo(item.id)
-                        local score, category = addon.GetGearRecommendation(item, inventory, stats, details,
+                        local score, category, hand = addon.GetGearRecommendation(item, inventory, stats, details,
                             filters.classToken, filters.spec)
                         -- An earlier guide stage leaves out later raids' gear, unless the guide itself picks it.
                         if score and category ~= "curated" and addon.IsBeyondStage(item) then
                             score = nil
                         end
+                        local slotKey = inventory.slot and inventory.slot.key
+                        local handSection = filters.handSections and (slotKey == "mainhand" or slotKey == "offhand")
+                        if handSection then
+                            -- Fury and Rogue one-handers go to the hand they're ranked for, with picks for each
+                            -- hand. A slot button for the other hand leaves them out.
+                            slotKey = hand == "off" and "offhand" or hand == "main" and "mainhand" or slotKey
+                            local slots = filters.shared.slots
+                            if next(slots) and not slots[slotKey] then score = nil end
+                        end
                         if score and (matches or noteMatches) then
-                            -- Specs that dual wield rank all their one-handers together, with picks for both hands.
-                            local slotKey = inventory.slot.key
+                            -- Other specs that dual wield (Hunters) rank all their one-handers together, with picks
+                            -- for both hands.
                             if filters.splitWeapons and inventory.equipLoc == "INVTYPE_2HWEAPON" then
                                 slotKey = "twohand"
-                            elseif filters.dualWield and (slotKey == "mainhand" or slotKey == "offhand") then
+                            elseif not handSection and filters.dualWield and (slotKey == "mainhand" or slotKey == "offhand") then
                                 slotKey = "hands"
                             end
                             if not buckets[slotKey] then buckets[slotKey] = { bothHands = slotKey == "hands" } end
                             local bucket = buckets[slotKey]
-                            bucket[#bucket + 1] = { item = item, score = score, category = category }
+                            bucket[#bucket + 1] = { item = item, score = score, category = category,
+                                section = handSection and (slotKey == "offhand" and 2 or 1) or nil }
                         end
                     end
                 end
@@ -2063,7 +2089,14 @@ Refresh = function(retainScroll)
             end
         end
     end
-    if gearView and filters.splitWeapons then elements = addon.SplitWeaponSections(items) end
+    if gearView and filters.splitWeapons then
+        elements = addon.SplitWeaponSections(items)
+    elseif gearView and filters.handSections then
+        elements = addon.SplitWeaponSections(items, "hands", function(item)
+            local pick = recommendations[item.id]
+            return pick and pick.section
+        end)
+    end
     -- Catalog lists that aren't grouped by boss still keep gear and other drops apart.
     if elements == items and not showingList and not IsSpecView() and not IsGlobalSearch() then
         elements = addon.AppendGearThenOther({}, items)

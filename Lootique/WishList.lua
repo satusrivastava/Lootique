@@ -139,36 +139,41 @@ end
 -- Upgrade hint ------------------------------------------------------------------------------------
 -- An item is an upgrade when your own spec's guide ranks it above what you wear in its slot (or the slot is
 -- empty). Items the guide doesn't rank never count, so there's no guessing from stats.
-local function GuideScore(itemID, classToken, role)
-    local _, _, rank, order = addon.GetCuratedPveTag(itemID, classToken, role)
+-- hand: the rank in that hand, for specs that rank one-handers per hand (Fury Warriors and Rogues).
+local function GuideScore(itemID, classToken, role, hand)
+    local _, _, rank, order = addon.GetCuratedPveTag(itemID, classToken, role, hand)
     if not rank then return -1 end
     return (5 - rank) * 1000 - (order or 0)
 end
 
--- Returns the equipped item it beats (0 for an empty slot), or nil when it isn't an upgrade.
+local HAND_OF_SLOT = { mainhand = "main", offhand = "off" }
+
+-- Returns the equipped item it beats (0 for an empty slot), or nil when it isn't an upgrade. Weapons compare hand by
+-- hand: a fast off hand pick beats what you hold in your off hand, not your main hand weapon.
 function addon.GetUpgradeOver(itemID)
     if not GetInventoryItemID then return nil end
     local inventory = addon.GetInventoryInfo(itemID)
     if not inventory.slots or not inventory.usable then return nil end
     local _, classToken = UnitClass("player")
     local role = addon.GetPreferences().pveRole
-    local score = GuideScore(itemID, classToken, role)
-    if score < 0 then return nil end
-    local worstScore, worstID
+    local lowestScore, beatenID
     for index, slotKey in ipairs(inventory.slots) do
         -- A one-hand weapon counts for the off hand only for classes that can dual wield.
         if index == 1 or inventory.dualWield then
+            local hand = HAND_OF_SLOT[slotKey]
+            local score = GuideScore(itemID, classToken, role, hand)
             for _, slotID in ipairs(EQUIPPED_SLOTS[slotKey] or {}) do
                 local ok, equipped = pcall(GetInventoryItemID, "player", slotID)
                 equipped = ok and equipped or nil
                 if equipped == itemID then return nil end
-                local equippedScore = equipped and GuideScore(equipped, classToken, role) or -2
-                if not worstScore or equippedScore < worstScore then worstScore, worstID = equippedScore, equipped or 0 end
+                local equippedScore = equipped and GuideScore(equipped, classToken, role, hand) or -2
+                if score >= 0 and score > equippedScore and (not lowestScore or equippedScore < lowestScore) then
+                    lowestScore, beatenID = equippedScore, equipped or 0
+                end
             end
         end
     end
-    if worstScore and score > worstScore then return worstID end
-    return nil
+    return beatenID
 end
 
 local function GroupBySlot(items, collapsed, showEquipped)
@@ -274,7 +279,7 @@ local function ForgetTooltipItem(tooltip) tooltip.lootiqueItem = nil end
 local function GuideRankText(itemID, preferences)
     local _, classToken = UnitClass("player")
     if not classToken or not addon.GetInventoryInfo(itemID).slots then return nil end
-    local tag, _, pvpPick = addon.GetGearStamp(itemID, classToken, preferences.pveRole)
+    local tag, _, pvpPick, hand = addon.GetGearStamp(itemID, classToken, preferences.pveRole)
     if not tag then return nil end
     local spec = preferences.slotSpecKey and addon.GetSpecByKey(preferences.slotSpecKey)
     if not (spec and spec.classToken == classToken) then spec = addon.GetGuideSpecFor(classToken, preferences.pveRole) end
@@ -285,8 +290,10 @@ local function GuideRankText(itemID, preferences)
     -- PvP picks follow no stage: "BiS-PvP for Arms Warrior", or "; BiS for PvP" after a PvE rank.
     if tag == addon.pvpStampTag then return tag .. " for " .. specName end
     local stage = addon.GetBisStageInfo and addon.GetBisStageInfo(addon.GetBisStage())
-    return tag .. " for " .. specName .. (stage and (" (" .. stage.name .. ")") or "")
-        .. (pvpPick and "; BiS for PvP" or "")
+    -- A one-hander ranked for one hand says which: "BiS off hand for Fury Warrior (Naxx)".
+    local handWords = hand and addon.handWords[hand]
+    return tag .. (handWords and (" " .. handWords) or "") .. " for " .. specName
+        .. (stage and (" (" .. stage.name .. ")") or "") .. (pvpPick and "; BiS for PvP" or "")
 end
 
 local function AddTooltipLine(tooltip, itemID)
