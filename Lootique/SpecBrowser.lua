@@ -127,6 +127,110 @@ function addon.GetGuideSpec(guideKey)
     return guideKey and specsByGuide[guideKey]
 end
 
+-- Talents ------------------------------------------------------------------------------------------
+-- The talent trees of each class in the client's order, and the views each tree points to. A tree that covers
+-- more than one view keeps the one already picked, else takes the first (Feral talents fit a cat or a bear,
+-- Combat Rogues may fight with daggers). Hunters, Mages and Warlocks have one view, so their talents don't matter.
+local talentTrees = {
+    DRUID = { { "balance" }, { "feral-combat", "feral-tank" }, { "restoration" } },
+    PALADIN = { { "holy" }, { "protection" }, { "retribution" } },
+    PRIEST = { { "healing" }, { "healing" }, { "shadow" } },
+    ROGUE = { { "backstab", "sinister-strike" }, { "sinister-strike", "backstab" }, { "backstab", "sinister-strike" } },
+    SHAMAN = { { "elemental" }, { "enhancement" }, { "restoration" } },
+    WARRIOR = { { "arms" }, { "fury" }, { "protection" } },
+}
+
+-- A talent tree holds at most 51 points at level 60; anything else (such as an icon's file ID) isn't points.
+local MAX_TREE_POINTS = 61
+local function Points(value)
+    if type(value) == "number" and value >= 0 and value <= MAX_TREE_POINTS then return value end
+end
+
+-- Ways to read the points spent in one talent tree. Each returns a number, or nil when it can't say. Client
+-- versions differ in which of these exist and what they return, so each is guarded and tried in turn.
+local talentReaders = {
+    -- GetTalentTabInfo. Its returns moved between clients: name, icon, points, background (1.13); id, name, icon,
+    -- points, background, previewPoints, isUnlocked (Classic Era 1.15.9, seen in game); id, name, description,
+    -- icon, points, background, ... (Cataclysm Classic). In every one the points come just before the tree's
+    -- background, the last text returned.
+    { name = "GetTalentTabInfo", read = function(tree)
+        if not GetTalentTabInfo then return nil end
+        local values = { pcall(GetTalentTabInfo, tree) }
+        if not values[1] then return nil end
+        for index = table.maxn(values), 3, -1 do
+            if type(values[index]) == "string" then return Points(values[index - 1]) end
+        end
+    end },
+    -- Each talent's rank (5th return of GetTalentInfo(tree, talent)), added up.
+    { name = "GetTalentInfo", read = function(tree)
+        if not (GetNumTalents and GetTalentInfo) then return nil end
+        local ok, count = pcall(GetNumTalents, tree)
+        if not ok or type(count) ~= "number" or count <= 0 then return nil end
+        local total = 0
+        for index = 1, count do
+            local read, _, _, _, _, rank, maxRank = pcall(GetTalentInfo, tree, index)
+            if read and Points(rank) and Points(maxRank) and rank <= maxRank then total = total + rank end
+        end
+        return Points(total)
+    end },
+    -- C_SpecializationInfo (Classic Era 1.15.8 on): pointsSpent is the 7th return.
+    { name = "C_SpecializationInfo", read = function(tree)
+        local info = C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo
+        if not info then return nil end
+        local ok, _, _, _, _, _, _, points = pcall(info, tree)
+        return ok and Points(points) or nil
+    end },
+}
+
+-- For /lootique spec: what each reader sees in each tree ("-" where it can't say).
+function addon.DescribeTalentReaders(count)
+    local lines = {}
+    for _, reader in ipairs(talentReaders) do
+        local seen = {}
+        for tree = 1, count do seen[tree] = tostring(reader.read(tree) or "-") end
+        lines[#lines + 1] = reader.name .. ": " .. table.concat(seen, " / ")
+    end
+    return lines
+end
+
+-- Points in each tree, from the first reader that sees any points at all. A reader that sees none could be
+-- reading the wrong thing (or the client hasn't sent talents yet), so the next one gets a look too.
+local function TreePoints(count)
+    for _, reader in ipairs(talentReaders) do
+        local points, any = {}, false
+        for tree = 1, count do
+            points[tree] = reader.read(tree)
+            if points[tree] == nil then break end
+            if points[tree] > 0 then any = true end
+        end
+        if any and #points == count then return points end
+    end
+end
+
+-- The view your talents point to: the tree with the most points, or nil while no tree leads (no points yet,
+-- talents not loaded, or two trees tied). Also returns the tree's index, so a change of trees can be told from a
+-- change of view.
+function addon.GetTalentSpec(classToken, currentKey)
+    local trees = classToken and talentTrees[classToken]
+    if not trees then return nil end
+    local points = TreePoints(#trees)
+    if not points then return nil end
+    local best, bestPoints, tied = nil, 0, false
+    for tree = 1, #trees do
+        if points[tree] > bestPoints then
+            best, bestPoints, tied = tree, points[tree], false
+        elseif points[tree] == bestPoints and bestPoints > 0 then
+            tied = true
+        end
+    end
+    if not best or tied then return nil end
+    local prefix = classToken:lower() .. "-"
+    for _, key in ipairs(trees[best]) do
+        if prefix .. key == currentKey then return specsByKey[currentKey], best end
+    end
+    return specsByKey[prefix .. trees[best][1]], best
+end
+
 local slotExcluded = { bag = true, shirt = true, tabard = true }
 local meleeRoles = { melee = true, feral = true, hunter = true }
 local tankRoles = { tank = true, paladinTank = true, feral = true }

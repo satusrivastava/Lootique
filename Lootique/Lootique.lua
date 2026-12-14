@@ -2483,6 +2483,7 @@ local function SidebarEntries()
                         if spec.classToken == playerClass then
                             local preferences = addon.GetPreferences()
                             preferences.slotSpecKey, preferences.pveRole = spec.key, spec.bisRole
+                            preferences.specPickedByHand = true
                             addon.RegisterCurrentCharacter()
                         end
                         ClearFocusedItem()
@@ -3953,6 +3954,72 @@ function addon.RegisterCurrentCharacter()
     }
 end
 
+-- Your spec follows your talents: the tree with the most points picks it at login, whenever you spend or reset
+-- points, and when the window opens. A spec picked by hand in By Class & Spec stays until your talents move to
+-- another tree. Returns false while the talents can't be read (not sent yet, or no tree leads).
+local function FollowTalents()
+    local _, classToken = UnitClass("player")
+    local preferences = addon.GetPreferences()
+    local current = OwnSpec(classToken, preferences)
+    local spec, tree = addon.GetTalentSpec(classToken, current and current.key)
+    if not spec then return false end
+    if preferences.specPickedByHand and preferences.talentTree == tree and current then return true end
+    preferences.talentTree, preferences.specPickedByHand = tree, nil
+    if spec == current then return true end
+    preferences.slotSpecKey, preferences.pveRole = spec.key, spec.bisRole
+    specByClass[classToken] = nil
+    addon.RegisterCurrentCharacter()
+    if window and window:IsShown() then
+        if activeSpecClass and activeSpecClass.token == classToken then activeSpec = spec end
+        UpdateSidebar(true)
+        UpdateView()
+    end
+    return true
+end
+
+-- /lootique spec: what the client says about your talents and which spec Lootique picked from it, in one go.
+function addon.PrintSpecReport()
+    local _, classToken = UnitClass("player")
+    local preferences = addon.GetPreferences()
+    local before = OwnSpec(classToken, preferences)
+    local followed = FollowTalents()
+    local spec = OwnSpec(classToken, preferences)
+    local out = DEFAULT_CHAT_FRAME
+    local version = addon.api.GetAddOnMetadata and addon.api.GetAddOnMetadata("Lootique", "Version")
+    out:AddMessage("|cffffd100Lootique|r " .. tostring(version or "") .. " spec check")
+    for _, line in ipairs(addon.DescribeTalentReaders(3)) do
+        out:AddMessage("  " .. line)
+    end
+    local talentSpec = addon.GetTalentSpec(classToken, spec and spec.key)
+    out:AddMessage("  Talents point to: " .. (talentSpec and talentSpec.title or "nothing (no tree leads)"))
+    out:AddMessage("  Your spec: " .. (spec and spec.title or "class default")
+        .. (preferences.specPickedByHand and " (picked by hand in By Class & Spec)" or "")
+        .. (before ~= spec and " (just updated)" or "") .. (followed and "" or " (talents give no clear tree yet)"))
+end
+
+-- Talent events come in bursts (one per point while learning), so the check runs once they settle. The client can
+-- send talents a little after the world loads, so a login that can't read them yet looks again a few times.
+local TALENT_RETRY_SECONDS = { 3, 10, 30 }
+local talentEvents, talentCheckPending = CreateFrame("Frame"), false
+local function CheckTalents(retry)
+    if FollowTalents() or not TALENT_RETRY_SECONDS[retry] then return end
+    C_Timer.After(TALENT_RETRY_SECONDS[retry], function() CheckTalents(retry + 1) end)
+end
+talentEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
+talentEvents:RegisterEvent("CHARACTER_POINTS_CHANGED")
+pcall(talentEvents.RegisterEvent, talentEvents, "PLAYER_TALENT_UPDATE")
+talentEvents:SetScript("OnEvent", function(self, event)
+    -- Saved data is migrated at login, before the world loads. One look at loading is enough; the rest is changes.
+    local loading = event == "PLAYER_ENTERING_WORLD"
+    if loading then self:UnregisterEvent(event) end
+    if talentCheckPending then return end
+    talentCheckPending = true
+    C_Timer.After(TIMING.REDRAW_SECONDS, function()
+        talentCheckPending = false
+        if loading then CheckTalents(1) else FollowTalents() end
+    end)
+end)
+
 -- Settings: Reload item data. Rebuilds everything read from the client and the loot tables this session.
 function addon.ReloadItemData()
     ReleaseIndexes()
@@ -4020,6 +4087,7 @@ end)
 
 function addon.OpenWindow(toWishList)
     if not currentCharacter then addon.RegisterCurrentCharacter() end
+    FollowTalents()
     if not window then CreateWindow() end
     -- Asked for the Browser or the Wish list by name: leave the Settings page.
     if toWishList ~= nil then windowFit.CloseSettings() end
@@ -4040,6 +4108,7 @@ end
 -- loot tables (or Lootique Data is turned off).
 function addon.OpenCatalog(catalogKey)
     if not currentCharacter then addon.RegisterCurrentCharacter() end
+    FollowTalents()
     if not window then CreateWindow() end
     for _, category in ipairs(addon.categories) do
         if category.kind == "dungeons" or category.kind == "raids" then
@@ -4101,6 +4170,8 @@ SlashCmdList.LOOTIQUE = function(message)
         addon.OpenSettings()
     elseif command == "here" then
         addon.OpenCurrentInstance()
+    elseif command == "spec" then
+        addon.PrintSpecReport()
     else
         addon.ToggleWindow()
     end
