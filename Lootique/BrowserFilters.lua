@@ -411,7 +411,7 @@ function addon.CreateBrowserFilterBar(parent, onChange)
     end)
     bar.sync = sync
     sync:SetFrameLevel(parent:GetFrameLevel() + 3)
-    addon.theme.SetTextColor(sync.label, addon.theme.colors.ink)
+    addon.theme.SetTextColor(sync.label, addon.theme.colors.barCheck)
     sync:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:SetText("Sync filters between Browse and Recommended", 1, 1, 1)

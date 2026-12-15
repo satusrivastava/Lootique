@@ -77,7 +77,6 @@ local columns = {
 }
 local columnByKey = {}
 for _, column in ipairs(columns) do columnByKey[column.key] = column end
-local sortByView = {}
 
 local BIND_ON_EQUIP = Enum and Enum.ItemBind and Enum.ItemBind.OnEquip or 2
 
@@ -285,6 +284,11 @@ function addon.ApplyTextSize()
     local size = addon.GetTextSize()
     if math.abs(size - theme.textScale) < 0.001 then return end
     theme.SetTextScale(size)
+    addon.RefitWindowText()
+end
+
+-- After the text size or font changes: everything sized to its text is measured again.
+function addon.RefitWindowText()
     theme.RefitText()
     if not window then return end
     if window.tagWidths then window.tagWidths = {} end
@@ -296,6 +300,45 @@ function addon.ApplyTextSize()
         if window.settingsPage then window.settingsPage:Rebuild() end
         if window:IsShown() then UpdateView() end
     end)
+end
+
+-- Settings "Theme": the saved theme is applied once at login, before the window is built. Picking another one
+-- saves it, and it takes effect when the interface reloads (frames keep the colours they were made with).
+function addon.GetTheme()
+    local key = addon.GetPreferences().theme
+    for _, option in ipairs(theme.themes) do
+        if option.key == key then return key end
+    end
+    return "ledger"
+end
+
+function addon.ApplyTheme()
+    theme.SetPalette(addon.GetTheme())
+end
+
+-- Saves a theme. Returns true when it differs from the one on screen, so a reload is needed to see it.
+function addon.SetTheme(key)
+    addon.GetPreferences().theme = key ~= "ledger" and key or nil
+    return addon.GetTheme() ~= theme.key
+end
+
+-- Settings "Font": applied at once. Fonts the client's language can't show fall back to the game font.
+function addon.GetFont()
+    local key = addon.GetPreferences().font
+    if key and theme.FontAvailable(key) then return key end
+    return "game"
+end
+
+function addon.ApplyFont()
+    local key = addon.GetFont()
+    if key == theme.fontFace then return end
+    theme.SetFontFace(key)
+    addon.RefitWindowText()
+end
+
+function addon.SetFont(key)
+    addon.GetPreferences().font = key ~= "game" and key or nil
+    addon.ApplyFont()
 end
 
 function addon.SetTextSize(size)
@@ -321,10 +364,18 @@ local function CurrentSort()
     elseif IsSpecView() then
         view = "spec"
     else
-        view = activeCategory or "catalog"
+        view = activeCategory and ("catalog:" .. activeCategory.name) or "catalog"
     end
-    if not sortByView[view] then sortByView[view] = { key = DefaultSortKey(), ascending = false } end
-    return sortByView[view]
+    -- Each view keeps its own sort, saved per character.
+    local preferences = addon.GetPreferences()
+    if type(preferences.sorts) ~= "table" then preferences.sorts = {} end
+    local sort = preferences.sorts[view]
+    if type(sort) ~= "table" or not (columnByKey[sort.key] or sort.key == RECOMMENDATION_SORT_KEY) then
+        sort = { key = DefaultSortKey(), ascending = false }
+        preferences.sorts[view] = sort
+    end
+    sort.ascending = sort.ascending == true
+    return sort
 end
 
 local GetCharacterData, GetRoster = addon.GetCharacterData, addon.GetRoster
@@ -1361,7 +1412,7 @@ local function UpdateRowItem(row)
         if details.bindType == BIND_ON_EQUIP then subtext = subtext .. SEPARATOR .. "BoE" end
         local level = UnitLevel("player") or 0
         if details.minLevel and details.minLevel > level and level > 0 then
-            subtext = subtext .. SEPARATOR .. "|cffb3241cReq " .. details.minLevel .. "|r"
+            subtext = subtext .. SEPARATOR .. theme.ColorCode(colors.reqLevel) .. "Req " .. details.minLevel .. "|r"
         end
     end
     -- A reward under its token needn't repeat the token's name; elsewhere it says which token it comes from.
@@ -1440,7 +1491,7 @@ local function LayoutRow(row)
     if indent > 0 and not row.branch then
         row.branch = row.content:CreateTexture(nil, "ARTWORK")
         row.branch:SetWidth(2)
-        theme.SetColor(row.branch, colors.ink, 0.45)
+        theme.SetColor(row.branch, colors.branch)
     end
     if row.branch then
         row.branch:SetShown(indent > 0)
@@ -1533,7 +1584,7 @@ local function BuildRow(row)
     row.headerBand:SetAllPoints()
     theme.Fill(row.headerBand, colors.headerBand, "BACKGROUND", -2)
     theme.Grain(row.headerBand, 0.3, "BACKGROUND", -1)
-    theme.DoubleRule(row.headerBand, colors.ink, 0.7)
+    theme.DoubleRule(row.headerBand, colors.groupRule)
     row.headerTitle = theme.RowLabel(row.headerBand, "Heading", colors.inkHeading)
     row.headerTitle:SetPoint("BOTTOMLEFT", 8, 8)
     row.headerSubtitle = theme.RowLabel(row.headerBand, "Small", colors.rowSecondary)
@@ -1544,7 +1595,7 @@ local function BuildRow(row)
     row.headerRule:SetHeight(1)
     row.headerRule:SetPoint("LEFT", row.headerSubtitle, "RIGHT", 10, 0)
     row.headerRule:SetPoint("RIGHT", row.headerCount, "LEFT", -10, 0)
-    theme.SetColor(row.headerRule, colors.ink, 0.3)
+    theme.SetColor(row.headerRule, colors.headerRule)
 
     row.content = CreateFrame("Frame", nil, row)
     row.content:SetAllPoints()
@@ -1554,7 +1605,7 @@ local function BuildRow(row)
     for index = 1, 5 do
         local rule = content:CreateTexture(nil, "BACKGROUND", nil, 1)
         rule:SetWidth(1)
-        theme.SetColor(rule, colors.ink, 0.35)
+        theme.SetColor(rule, colors.rowRule)
         row.rules[index] = rule
     end
 
@@ -1665,6 +1716,7 @@ local function BuildRow(row)
             local short, full = addon.GetTagName(tag)
             GameTooltip:AddDoubleLine(short, full, 1, 0.82, 0, 1, 1, 1)
             local effect = tag == "PROC" and flags.procEffect or tag == "USE" and flags.useEffect
+                or tag == "EQP" and flags.equipEffect or tag == "WPS" and flags.weaponSkillText
             if effect then GameTooltip:AddLine(effect, 0.6, 1, 0.6, true) end
         end
         GameTooltip:Show()
@@ -1959,6 +2011,7 @@ local function InitRow(row, element)
         row:SetAlpha(1)
         row:SetHeight(HEIGHTS.groupHeader)
         row.content:Hide()
+        if row.upgrade then row.upgrade:Hide() end
         row.stripe:Hide()
         row.base:Hide()
         row.paper:Hide()
@@ -2944,24 +2997,43 @@ local function UpdateSourcePanel()
         trashSeen = trashSeen or source.isTrash == true
         afterTrash[source] = trashSeen
     end
+    -- Class equippable only: a quest or other page that holds only another class's gear (Aquatic Form for a
+    -- Warrior) isn't listed. Bosses always are, so their numerals stay put, and so is the page you're on.
+    local classPages
+    if ClassGearOnly() and not activeCategory.kind then
+        local viewSpec = viewAs.OtherClass() and viewAs.Spec()
+        local classToken = viewSpec and viewSpec.classToken or select(2, UnitClass("player"))
+        local classBit = addon.classBits[classToken]
+        classPages = {}
+        for _, item in ipairs(browseItems) do
+            if not classPages[item.sourceIndex] then
+                local restriction = addon.GetClassRestriction(item.id)
+                classPages[item.sourceIndex] = item.id == focusedItem or (addon.IsSetVisible(item, classToken)
+                    and not (restriction and classBit and bit.band(restriction, classBit) == 0))
+            end
+        end
+    end
     local widest = 0
     local function AddSources(sources)
         local chapter = 0
         for _, source in ipairs(sources) do
-            local number
-            -- Shared loot pools, chests, set lists and the like sit among the bosses in a few instances; they get
-            -- no numeral (Chest of The Seven, Knot Thimblejack's Cache, the Dark Coffer, Gordok Tribute, Defias
-            -- Gunpowder).
-            local lower = source.name:lower()
-            local extra = lower:find("sets$") or lower:find("shared") or lower:find("chest") or lower:find("cache")
-                or lower:find("coffer") or lower:find("tribute") or lower:find("gunpowder")
-            if activeCategory.kind and not afterTrash[source] and not extra then
-                chapter = chapter + 1
-                number = theme.RomanNumeral(chapter)
-                widest = math.max(widest, theme.MeasureText(theme.fonts.Small, number))
+            if not classPages or classPages[source.index] or source.index == activeSource then
+                local number
+                -- Shared loot pools, chests, set lists and the like sit among the bosses in a few instances; they get
+                -- no numeral (Chest of The Seven, Knot Thimblejack's Cache, the Dark Coffer, Gordok Tribute, Defias
+                -- Gunpowder).
+                local lower = source.name:lower()
+                local extra = lower:find("sets$") or lower:find("shared") or lower:find("chest") or lower:find("cache")
+                    or lower:find("coffer") or lower:find("tribute") or lower:find("gunpowder")
+                if activeCategory.kind and not afterTrash[source] and not extra then
+                    chapter = chapter + 1
+                    number = theme.ChapterNumber(chapter)
+                    widest = math.max(widest, theme.MeasureText(theme.fonts.Small, number))
+                end
+                entries[#entries + 1] = { label = source.name, level = 1, selected = activeSource == source.index,
+                    number = number,
+                    onClick = function() if activeSource ~= source.index then SelectSource(source.index) end end }
             end
-            entries[#entries + 1] = { label = source.name, level = 1, selected = activeSource == source.index,
-                number = number, onClick = function() if activeSource ~= source.index then SelectSource(source.index) end end }
         end
     end
     -- Stratholme lists its Live and Undead sides apart, each numbered from I.
@@ -3433,6 +3505,8 @@ end
 -- Choosing a list in the Wish list sidebar also makes it the Add to destination, except for alts.
 SwitchList = function(id, characterID)
     customListID, viewedCharacter = id, characterID
+    -- The custom list you add to stays picked after a relog; an alt's list is only looked at.
+    if not characterID then addon.GetPreferences().addToList = id end
     UpdateView()
 end
 
@@ -3595,7 +3669,7 @@ do
         logo:SetSize(50, 50)
         logo:SetPoint("LEFT", 12, 0)
         logo:SetTexture("Interface\\AddOns\\Lootique\\Media\\Lootique")
-        local title = theme.Label(header, "Wordmark", colors.accent)
+        local title = theme.Label(header, "Wordmark", colors.wordmark)
         window.wordmark = title
         title:SetPoint("LEFT", logo, "RIGHT", 8, 0)
         title:SetShadowColor(0, 0, 0, 0.9)
@@ -3678,7 +3752,7 @@ do
         end)
         search:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
 
-        local hint = theme.Label(header, "Small", colors.secondary)
+        local hint = theme.Label(header, "Small", colors.rollerMuted)
         window.searchHint = hint
         hint:SetPoint("BOTTOMLEFT", search, "TOPLEFT", -2, 3)
         hint:SetPoint("BOTTOMRIGHT", search, "TOPRIGHT", 0, 3)
@@ -3692,6 +3766,7 @@ do
             UpdateView()
         end)
         window.searchScope = searchScope
+        theme.SetTextColor(searchScope.label, colors.rollerLabel)
         searchScope:SetPoint("RIGHT", search, "LEFT", -(searchScope.label:GetStringWidth() + 18), 0)
     end
 
@@ -3710,7 +3785,7 @@ do
         line:SetHeight(1)
 
         window.navTabs = {}
-        local browseLabel = theme.RowLabel(nav, "Small", colors.ink)
+        local browseLabel = theme.RowLabel(nav, "Small", colors.barLabel)
         browseLabel:SetPoint("LEFT", LAYOUT.MARGIN, 0)
         browseLabel:SetText("BROWSE")
         local previous
@@ -3729,7 +3804,7 @@ do
         local specTab = theme.CreateTab(nav, "By Class & Spec", "Tab", SelectSpecView, "ink")
         specTab.spec = true
         specTab:SetPoint("RIGHT", -LAYOUT.MARGIN, 0)
-        local recommendedLabel = theme.RowLabel(nav, "Small", colors.ink)
+        local recommendedLabel = theme.RowLabel(nav, "Small", colors.barLabel)
         recommendedLabel:SetPoint("RIGHT", specTab, "LEFT", -8, 0)
         recommendedLabel:SetText("RECOMMENDED")
         window.navTabs[#window.navTabs + 1] = specTab
@@ -3777,7 +3852,7 @@ do
         window.stageToggle:SetFrameLevel(row:GetFrameLevel() + 2)
 
         -- Browse tabs and search: View as, any class and spec from By Class & Spec, or your own character.
-        window.viewAsLabel = theme.RowLabel(row, "Small", colors.ink)
+        window.viewAsLabel = theme.RowLabel(row, "Small", colors.barLabel)
         window.viewAsLabel:SetText("VIEW AS")
         local viewAsMenu = CreateFrame("DropdownButton", nil, window, "WowStyle1DropdownTemplate")
         window.viewAs = viewAsMenu
@@ -3903,7 +3978,7 @@ do
         theme.Grain(panel, 0.06, "BACKGROUND", 1)
         -- Ledger margin: a double rule along the page edge.
         local margin = theme.Divider(panel)
-        theme.SetColor(margin, colors.sidebarEdge)
+        theme.SetColor(margin, colors.sidebarMargin)
         margin:SetWidth(1)
         margin:SetPoint("TOPRIGHT", -3, 0)
         margin:SetPoint("BOTTOMRIGHT", -3, 0)
@@ -3946,7 +4021,7 @@ do
         theme.Grain(panel, 0.06, "BACKGROUND", 1)
         -- Ledger margin: a double rule along the page edge.
         local margin = theme.Divider(panel)
-        theme.SetColor(margin, colors.sidebarEdge)
+        theme.SetColor(margin, colors.sidebarMargin)
         margin:SetWidth(1)
         margin:SetPoint("TOPLEFT", 3, 0)
         margin:SetPoint("BOTTOMLEFT", 3, 0)
@@ -4062,13 +4137,13 @@ do
         window.columnHeader = header
         header:SetHeight(24)
         theme.Fill(header, colors.columnHeader)
-        theme.DoubleRule(header, colors.woodDark, 1)
+        theme.DoubleRule(header, colors.columnRule)
         -- Faint column rules that line up with the red-ink rules on the rows below.
         header.rules = {}
         for index = 1, 5 do
             local rule = header:CreateTexture(nil, "ARTWORK")
             rule:SetWidth(1)
-            theme.SetColor(rule, colors.text, 0.25)
+            theme.SetColor(rule, colors.columnDivider)
             header.rules[index] = rule
         end
         function header:PlaceRules()
@@ -4090,7 +4165,7 @@ do
         window.headers = {}
         for _, column in ipairs(columns) do
             local button = CreateFrame("Button", nil, header)
-            local label = theme.Label(button, "Small", colors.text)
+            local label = theme.Label(button, "Small", colors.columnText)
             label:SetAllPoints()
             button:SetFontString(label)
             button:SetScript("OnClick", function()
@@ -4124,7 +4199,7 @@ do
         local reset = CreateFrame("Button", nil, header)
         reset:SetSize(48, 24)
         reset:SetPoint("RIGHT", 0, 0)
-        local resetLabel = theme.Label(reset, "Small", colors.accent)
+        local resetLabel = theme.Label(reset, "Small", colors.columnAccent)
         resetLabel:SetAllPoints()
         reset:SetFontString(resetLabel)
         reset:SetText("Reset")
@@ -4154,7 +4229,7 @@ do
         footer:SetHeight(LAYOUT.FOOTER_HEIGHT - 2)
         theme.Roller(footer)
 
-        window.status = theme.Label(footer, "Body", colors.secondary)
+        window.status = theme.Label(footer, "Body", colors.rollerMuted)
         window.status:SetPoint("LEFT", LAYOUT.MARGIN + 8, 0)
         window.status:SetPoint("RIGHT", footer, "RIGHT", -420, 0)
         window.status:SetJustifyH("LEFT")
@@ -4195,6 +4270,7 @@ do
 
         window.hideSaved = theme.CreateCheck(footer, "Hide saved", addon.SetHideSaved)
         window.hideSaved:SetPoint("RIGHT", destination, "LEFT", -96, 0)
+        theme.SetTextColor(window.hideSaved.label, colors.rollerLabel)
         -- Ticked by default. Unticked, catalogs and search also show gear and sets for other classes.
         window.classOnly = theme.CreateCheck(footer, "Class equippable only", function(checked)
             -- Ticked is the default, so only the unticked state is saved.
@@ -4204,8 +4280,11 @@ do
                 addon.GetPreferences().classGearOnly = false
             end
             ClearFocusedItem()
+            -- Pages holding only another class's gear come and go with the tickbox.
+            if window.sourcePanel:IsShown() then UpdateSourcePanel() end
             ChangeFilters()
         end)
+        theme.SetTextColor(window.classOnly.label, colors.rollerLabel)
         window.classOnly:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText(self.label:GetText(), 1, 1, 1)
@@ -4435,6 +4514,11 @@ function addon.RefreshReputation()
 end
 
 -- Redraws the window after a list changed outside it, such as an item ticked off automatically.
+-- Draws the visible rows again without rebuilding the list (the upgrade arrows after you change gear).
+function addon.RedrawRows()
+    if window and window:IsShown() then window.scroll:ForEachFrame(codexView.UpdateRow) end
+end
+
 function addon.RefreshList()
     if not window or not window:IsShown() then return end
     if showingList then UpdateSidebar(true) end
@@ -4502,9 +4586,18 @@ function addon.OpenWindow(toWishList)
     -- Asked for the Browser or the Wish list by name: leave the Settings page.
     if toWishList ~= nil then windowFit.CloseSettings() end
     releaseGeneration = releaseGeneration + 1
-    hideSaved = addon.GetPreferences().hideSaved == true
-    searchAll = addon.GetPreferences().searchAll ~= false
+    -- The header and footer tickboxes and the list you add to, as saved for this character.
+    local preferences = addon.GetPreferences()
+    hideSaved = preferences.hideSaved == true
+    searchAll = preferences.searchAll ~= false
     window.hideSaved:SetChecked(hideSaved)
+    window.searchScope:SetChecked(searchAll)
+    if not windowFit.listRestored then
+        windowFit.listRestored = true
+        local saved = preferences.addToList
+        if saved and addon.GetCustomList(saved) then customListID = saved else preferences.addToList = nil end
+    end
+    addon.codex.RestoreSort()
     window:Show()
     window:Raise()
     if toWishList ~= nil and toWishList ~= showingList then

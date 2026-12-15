@@ -29,7 +29,8 @@ local DETAIL_PADDING = 8
 local UNKNOWN_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 -- Skill colours, darkened to read on parchment: orange, yellow, green and grey.
-local SKILL_COLORS = { { 0.80, 0.36, 0.04 }, { 0.60, 0.47, 0.00 }, { 0.15, 0.50, 0.12 }, { 0.45, 0.42, 0.40 } }
+-- Recipe difficulty, in the theme's tones (orange, yellow, green, grey).
+local SKILL_COLORS = { colors.skillOrange, colors.skillYellow, colors.skillGreen, colors.skillGrey }
 local SKILL_NAMES = { "Orange", "Yellow", "Green", "Grey" }
 local SKILL_MEANING = { "always a skill-up", "usually a skill-up", "sometimes a skill-up", "no more skill-ups" }
 
@@ -1165,6 +1166,20 @@ function codex.SetSort(key)
     else
         sort.key, sort.ascending = key, true
     end
+    -- Saved per character; the default (by skill, low to high) saves nothing.
+    local default = sort.key == "skill" and sort.ascending
+    addon.GetPreferences().codexSort = not default and { key = sort.key, ascending = sort.ascending } or nil
+end
+
+-- The saved sort, when the window opens. Unknown keys (a column that was renamed) fall back to the default.
+local SORT_KEYS = { skill = true, makes = true, source = true, materials = true }
+function codex.RestoreSort()
+    local saved = addon.GetPreferences().codexSort
+    if type(saved) == "table" and type(saved.key) == "string" and SORT_KEYS[saved.key] then
+        sort.key, sort.ascending = saved.key, saved.ascending == true
+    else
+        sort.key, sort.ascending = "skill", true
+    end
 end
 
 local function DetailFor(holder, craft, mode, known)
@@ -1633,7 +1648,7 @@ end
 local function Rule(frame)
     local rule = frame:CreateTexture(nil, "BACKGROUND", nil, 1)
     rule:SetWidth(1)
-    theme.SetColor(rule, colors.ink, 0.35)
+    theme.SetColor(rule, colors.rowRule)
     return rule
 end
 
@@ -1879,11 +1894,11 @@ local function FillCaptions(row, element)
         theme.Fill(bar, colors.columnHeader)
         bar.labels, bar.rules = {}, {}
         for index = 1, 4 do
-            bar.labels[index] = theme.Label(bar, "Small", colors.text)
+            bar.labels[index] = theme.Label(bar, "Small", colors.columnText)
             bar.labels[index]:SetJustifyH("LEFT")
             local rule = bar:CreateTexture(nil, "ARTWORK")
             rule:SetWidth(1)
-            theme.SetColor(rule, colors.text, 0.25)
+            theme.SetColor(rule, colors.columnDivider)
             bar.rules[index] = rule
         end
         row.codexCaptions = bar
@@ -1914,7 +1929,7 @@ local function BuildDetail(row)
     frame.bar:SetWidth(2)
     frame.bar:SetPoint("TOPLEFT", 6 + TOGGLE_SIZE / 2, 0)
     frame.bar:SetPoint("BOTTOMLEFT", 6 + TOGGLE_SIZE / 2, 0)
-    theme.SetColor(frame.bar, colors.ink, 0.45)
+    theme.SetColor(frame.bar, colors.branch)
     frame.titles, frame.texts = {}, {}
     for index, title in ipairs({ "WHERE TO GET THE RECIPE", "MATERIALS", "SKILL" }) do
         local label = theme.RowLabel(frame, "Small", colors.ink)
@@ -2159,18 +2174,18 @@ function codex.CreateHeader(parent)
     local header = CreateFrame("Frame", nil, parent)
     header:SetHeight(24)
     theme.Fill(header, colors.columnHeader)
-    theme.DoubleRule(header, colors.woodDark, 1)
+    theme.DoubleRule(header, colors.columnRule)
     header.rules = {}
     for index = 1, 4 do
         local rule = header:CreateTexture(nil, "ARTWORK")
         rule:SetWidth(1)
-        theme.SetColor(rule, colors.text, 0.25)
+        theme.SetColor(rule, colors.columnDivider)
         header.rules[index] = rule
     end
     header.buttons = {}
     for _, column in ipairs(HEADER_COLUMNS) do
         local button = CreateFrame("Button", nil, header)
-        local label = theme.Label(button, "Small", colors.text)
+        local label = theme.Label(button, "Small", colors.columnText)
         label:SetAllPoints()
         label:SetJustifyH("LEFT")
         button:SetFontString(label)
@@ -2194,7 +2209,7 @@ function codex.CreateHeader(parent)
     local reset = CreateFrame("Button", nil, header)
     reset:SetSize(48, 24)
     reset:SetPoint("RIGHT", 0, 0)
-    local resetLabel = theme.Label(reset, "Small", colors.accent)
+    local resetLabel = theme.Label(reset, "Small", colors.columnAccent)
     resetLabel:SetAllPoints()
     reset:SetFontString(resetLabel)
     reset:SetText("Reset")

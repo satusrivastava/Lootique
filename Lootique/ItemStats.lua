@@ -15,7 +15,7 @@ addon.statGroups = {
         { "hit", "Physical hit chance", "Hit", { "HIT_MELEE_RATING", "HIT_RANGED_RATING", "HIT_PCT" }, true, "HIT" },
         { "crit", "Physical crit chance", "Crit", { "CRIT_MELEE_RATING", "CRIT_RANGED_RATING", "CRIT_PCT" }, true, "CRIT" },
         { "attackPower", "Attack power", "AP", { "ATTACK_POWER", "RANGED_ATTACK_POWER", "FERAL_ATTACK_POWER" }, true, "ATP" },
-        { "weaponSkill", "Weapon skill", "Wpn Skill", { "WEAPON_SKILL_RATING", "WEAPON_SKILL" }, true, "WPS" },
+        { "weaponSkill", "Weapon skill", "Skill", { "WEAPON_SKILL_RATING", "WEAPON_SKILL" }, true, "WPS" },
     } },
     { title = "Spell & healing", stats = {
         { "spellHit", "Spell hit chance", "Sp.Hit", { "HIT_SPELL_RATING", "SPELL_HIT_RATING", "SPELL_HIT_PCT" }, true, "SPH" },
@@ -86,6 +86,27 @@ local tooltipAttributes = { strength = true, agility = true, stamina = true, int
 local resistanceByElement = { fire = "fireRes", frost = "frostRes", nature = "natureRes", shadow = "shadowRes",
     arcane = "arcaneRes" }
 local resistanceKeys = { "fireRes", "frostRes", "natureRes", "shadowRes", "arcaneRes" }
+-- Weapon skill lines read "Equip: Increased Swords +6." Every weapon type counts; Defense and gathering skills
+-- such as Fishing use the same wording but are not weapon skills.
+local weaponSkillNames = {
+    swords = true, axes = true, maces = true, daggers = true, ["fist weapons"] = true, polearms = true,
+    staves = true, bows = true, guns = true, crossbows = true, thrown = true, unarmed = true,
+    ["two-handed swords"] = true, ["two-handed axes"] = true, ["two-handed maces"] = true,
+    ["one-handed swords"] = true, ["one-handed axes"] = true, ["one-handed maces"] = true,
+}
+-- An equip line with no stat is a proc when something sets it off: a chance on hit, a chance when struck, or
+-- every melee hit or spell cast (Hand of Justice, Blazefury). Anything else is a plain equip effect, such as
+-- run speed, health regeneration or a class bonus.
+local procWords = {
+    "proc chance", "chance on ", "^chance to ", "chance when", "when struck.-chance", "chance.-when struck",
+    "sometimes", "successful", "to your melee attacks", "to your weapon attack", "spells have a %d+%% chance",
+}
+local function IsProc(text)
+    for _, pattern in ipairs(procWords) do
+        if text:find(pattern) then return true end
+    end
+    return false
+end
 
 -- All Res and the five elements agree: an all-resist item counts as each element (for filters), and an item
 -- with all five reads as All Res. flags.resistance says whether there is any.
@@ -103,16 +124,24 @@ local function AddEffect(flags, key, text)
     flags[key] = flags[key] and (flags[key] .. "\n" .. text) or text
 end
 
-local function CountStats(flags)
-    local count = 0
-    for _ in pairs(flags.amounts or {}) do count = count + 1 end
-    return count
-end
-
+-- How many stats the tooltip reader has recorded, so a line can tell whether it gave one.
+local recordedStats = 0
+-- Some lines only count some of the time. Their stat still shows as a tag, but its amount is kept apart for the
+-- upgrade arrow: "undead" (against Undead and Demons only, flags.versusUndead), "ranged" (ranged attack power) and
+-- "feral" (attack power in Cat and Bear form).
+local lineCondition
 local function RecordTooltipStat(flags, stat, amount)
+    recordedStats = recordedStats + 1
     flags[stat] = true
+    local key = stat
+    if lineCondition == "undead" then
+        flags.versusUndead = true
+        return
+    elseif lineCondition and stat == "attackPower" then
+        key = lineCondition .. "AttackPower"
+    end
     flags.amounts = flags.amounts or {}
-    flags.amounts[stat] = math.max(flags.amounts[stat] or 0, amount or 0)
+    flags.amounts[key] = math.max(flags.amounts[key] or 0, amount or 0)
 end
 
 local function CollectTooltipLine(text, flags)
@@ -137,12 +166,16 @@ local function CollectTooltipLine(text, flags)
     local equip = line:match("^%s*equip:%s*(.+)")
     if not equip and not line:match("^%s*%+%s*%d") then return end
     line = equip or line
+    local effect = equip and plain:gsub("^%s*[Ee]quip:%s*", "")
     if not line:find("%d") then
-        if equip then AddEffect(flags, "procEffect", plain:gsub("^%s*[Ee]quip:%s*", "")) end
+        if equip then AddEffect(flags, IsProc(line) and "procEffect" or "equipEffect", effect) end
         return
     end
     local amount = tonumber(line:match("[%d.]+"))
-    local before = CountStats(flags)
+    local before = recordedStats
+    lineCondition = (line:find("undead", 1, true) or line:find("demons", 1, true)) and "undead"
+        or line:find("ranged attack power", 1, true) and "ranged"
+        or (line:find("cat", 1, true) and line:find("bear", 1, true)) and "feral" or nil
     local attribute = line:match("^%s*%+%s*%d+%s+(%a+)")
     if tooltipAttributes[attribute] then RecordTooltipStat(flags, attribute, amount) end
     local stamina = tonumber(line:match("^%s*%+%s*(%d+)%s+stamina"))
@@ -167,12 +200,20 @@ local function CollectTooltipLine(text, flags)
         RecordTooltipStat(flags, "block", amount)
     end
     if line:find("attack power", 1, true) then RecordTooltipStat(flags, "attackPower", amount) end
-    if line:match("increased%s+skill%s+in") or line:match("increases%s+.-%s+skill") then
+    local skill = line:match("^%s*increased%s+(.-)%s*%+%s*%d")
+    if weaponSkillNames[skill] or line:match("increased%s+skill%s+in") or line:match("increases%s+.-%s+weapon%s+skill") then
         RecordTooltipStat(flags, "weaponSkill", amount)
+        AddEffect(flags, "weaponSkillText", effect or plain)
     end
+    if line:match("^%s*%+%s*%d+%s+armor%.?%s*$") then
+        flags.armor = true
+        recordedStats = recordedStats + 1
+    end
+    -- "Damage and healing done by magical spells" counts for both; an item that gives healing and a smaller amount
+    -- of damage names the damage after the healing ("healing done by up to 44 and damage done by up to 15").
     if line:find("spell damage", 1, true) or line:find("spell power", 1, true)
-        or (spell and line:find("damage done", 1, true)) then
-        RecordTooltipStat(flags, "spellPower", amount)
+        or (spell and (line:find("damage done", 1, true) or line:find("damage and healing", 1, true))) then
+        RecordTooltipStat(flags, "spellPower", tonumber(line:match("and damage done by up to (%d+)")) or amount)
         -- "Damage done by Fire spells" helps one school only (spellSchool false: more than one school).
         local school = line:match("damage done by (%a+) spells")
         if school and school ~= "magical" then
@@ -188,7 +229,9 @@ local function CollectTooltipLine(text, flags)
         RecordTooltipStat(flags, "healing", amount)
     end
     if line:match("mana%s+per%s+5%s+sec") then RecordTooltipStat(flags, "mp5", amount) end
-    if line:find("spell penetration", 1, true) then RecordTooltipStat(flags, "spellPen", amount) end
+    if line:find("spell penetration", 1, true) or line:find("magical resistances of your spell targets", 1, true) then
+        RecordTooltipStat(flags, "spellPen", amount)
+    end
     if line:find("resistance", 1, true) and not line:find("decreas") then
         if line:find("all resistance", 1, true) then
             RecordTooltipStat(flags, "allRes", amount)
@@ -198,9 +241,10 @@ local function CollectTooltipLine(text, flags)
             end
         end
     end
-    -- An equip line that gave no stat is an effect, such as Hand of Justice's extra attacks.
-    if equip and CountStats(flags) == before and not stamina then
-        AddEffect(flags, "procEffect", plain:gsub("^%s*[Ee]quip:%s*", ""))
+    -- An equip line that gave no stat is an effect: a proc such as Hand of Justice's extra attacks, or a plain
+    -- equip effect such as run speed.
+    if equip and recordedStats == before and not stamina then
+        AddEffect(flags, IsProc(line) and "procEffect" or "equipEffect", effect)
     end
 end
 
@@ -243,7 +287,7 @@ local function HasAnyStat(flags)
     for _, group in ipairs(addon.statGroups) do
         for _, stat in ipairs(group.stats) do if flags[stat[1]] then return true end end
     end
-    return flags.weaponDps or flags.procEffect or flags.useEffect
+    return flags.weaponDps or flags.procEffect or flags.useEffect or flags.equipEffect
 end
 
 function addon.ForgetItemStats(itemID)
@@ -296,11 +340,11 @@ end
 addon.tagLetters = {
     S = "STR", A = "AGI", T = "STA", I = "INT", P = "SPI", H = "HIT", C = "CRIT", K = "ATP", W = "WPS",
     h = "SPH", c = "SPC", s = "SPW", e = "HEA", m = "MP5", n = "PEN", D = "DEF", d = "DDG", p = "PRY",
-    B = "BLK", v = "BKV", a = "ARM", x = "PROC", u = "USE", w = "DPS",
+    B = "BLK", v = "BKV", a = "ARM", x = "PROC", u = "USE", w = "DPS", E = "EQP",
     F = "FIR", O = "FRO", N = "NAT", Z = "SHA", Q = "ARC", L = "ALL",
 }
 local bakedLetters, bakedFlags = nil, {}
-local flagByCode = { ARM = "armor", PROC = "procEffect", USE = "useEffect", DPS = "weaponDps" }
+local flagByCode = { ARM = "armor", PROC = "procEffect", USE = "useEffect", DPS = "weaponDps", EQP = "equipEffect" }
 
 -- The item's built-in flags, or nil. The data string is split into a table on first use and given back with
 -- the other caches when the window has been closed for a while.
@@ -338,7 +382,7 @@ end
 -- internal, so search shortcuts such as "tag:crit" keep working whatever the names say.
 local statCodes, tagNames = {}, {
     DPS = { "DPS", "Weapon damage per second" }, ARM = { "Armor", "Armor" },
-    PROC = { "Proc", "Equip effect" }, USE = { "Use", "Use effect" },
+    PROC = { "Proc", "Effect on hit or when struck" }, USE = { "Use", "Use effect" }, EQP = { "Equip", "Equip effect" },
 }
 local statKeyByCode = {}
 for _, group in ipairs(addon.statGroups) do
@@ -360,7 +404,7 @@ function addon.GetStatAliases(key) return aliasesByKey[key] or {} end
 local codeByName = {
     CRT = "CRIT", SPELLDMG = "SPW", SPELLDAMAGE = "SPW", SPELLPOWER = "SPW", SPELLCRIT = "SPC", SPELLHIT = "SPH",
     SPELLPEN = "PEN", HEALING = "HEA", MANA5 = "MP5", DEFENSE = "DEF", BLOCKVALUE = "BKV",
-    CRITICAL = "CRIT", WEAPONDPS = "DPS",
+    CRITICAL = "CRIT", WEAPONDPS = "DPS", WPNSKILL = "WPS", WEAPONSKILLS = "WPS",
     -- "tag:fire", "tag:fr" or "tag:fire res" find FR; "tag:res" or "tag:resistance" finds any resistance.
     FIRE = "FIR", FROST = "FRO", NATURE = "NAT", SHADOW = "SHA", ARCANE = "ARC", ALLRES = "ALL",
     FIRERES = "FIR", FROSTRES = "FRO", NATURERES = "NAT", SHADOWRES = "SHA", ARCANERES = "ARC",
@@ -514,6 +558,7 @@ function addon.GetStatTags(itemID, classToken, role, gearRole)
     for _, stat in ipairs(generalPriority) do AddStat(stat) end
     if flags.procEffect then AddTag("PROC") end
     if flags.useEffect then AddTag("USE") end
+    if flags.equipEffect then AddTag("EQP") end
     if #tags == 0 then AddTag((flags.weaponDps and "DPS") or (flags.armor and "ARM") or nil) end
     flags.tagsByPriority[priority] = tags
     return tags

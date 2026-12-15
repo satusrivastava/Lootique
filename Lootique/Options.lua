@@ -4,6 +4,7 @@ local TITLE = "Lootique"
 local DEFAULT_MINIMAP_ANGLE = 215
 local CLEAR_CHARACTER = "LOOTIQUE_CLEAR_CHARACTER"
 local RESET_SETTINGS = "LOOTIQUE_RESET_SETTINGS"
+local SWITCH_THEME = "LOOTIQUE_SWITCH_THEME"
 local minimapButton
 
 local function PositionMinimapButton()
@@ -321,7 +322,7 @@ end
 
 -- Every option on these pages, cleared by Reset settings. Lists, filters and Browser pages are not here.
 local SETTING_KEYS = {
-    "showMinimapButton", "minimapAngle", "windowScale", "windowCenter", "windowSize", "textSize",
+    "showMinimapButton", "minimapAngle", "windowScale", "windowCenter", "windowSize", "textSize", "theme", "font",
     "tooltipLine", "tooltipAlts", "tooltipRank", "guideStamps", "pvpStamps", "upgradeArrows", "pvpNotes", "schoolNotes",
     "autoAcquired",
     "dropAlert", "alertSound", "alertSoundKey", "instanceReminder",
@@ -359,6 +360,51 @@ local function BuildSettings(content, skin)
     layout:Heading("Display")
     layout:Check("Show minimap button", "Left-click opens the Browser, Ctrl-click your wish list, right-click"
         .. " these settings. Drag it to move it.", "showMinimapButton", true, UpdateMinimapVisibility)
+    -- Theme and font: picked from a list. A new theme needs a reload, so it asks first.
+    layout:Label("Theme", LEFT + 4)
+    local themePicker = Dropdown(content, 170, function()
+        local key = addon.GetTheme()
+        for _, option in ipairs(theme.themes) do
+            if option.key == key then return option.label end
+        end
+        return ""
+    end, function(root)
+        for _, option in ipairs(theme.themes) do
+            root:CreateRadio(option.label, function() return addon.GetTheme() == option.key end, function()
+                if option.key == addon.GetTheme() then return end
+                StaticPopup_Show(SWITCH_THEME, option.label, nil, option.key)
+            end)
+        end
+    end)
+    themePicker:SetPoint("TOPLEFT", LEFT + 110, layout.y)
+    table.insert(layout.refreshers, themePicker.Update)
+    layout:Space(30)
+    layout:Help("Ledger is the original parchment look. Slate (dark) and Linen (light) are plain and calm on the eyes,"
+        .. " and Midnight Ledger keeps the ledger's style on dark leather. Switching reloads your interface.")
+    layout:Label("Font", LEFT + 4)
+    local fontPicker = Dropdown(content, 170, function()
+        local key = addon.GetFont()
+        for _, option in ipairs(theme.fontChoices) do
+            if option.key == key then return option.label end
+        end
+        return ""
+    end, function(root, dropdown)
+        for _, option in ipairs(theme.fontChoices) do
+            if theme.FontAvailable(option.key) then
+                root:CreateRadio(option.label, function() return addon.GetFont() == option.key end, function()
+                    addon.SetFont(option.key)
+                    dropdown.Update()
+                    RefreshPages()
+                end)
+            end
+        end
+    end)
+    fontPicker:SetPoint("TOPLEFT", LEFT + 110, layout.y)
+    table.insert(layout.refreshers, fontPicker.Update)
+    layout:Space(30)
+    layout:Help("The lettering in the Lootique window. Noto Sans is clean and plain, Atkinson Hyperlegible is made"
+        .. " to be easy to read, Alegreya is a book font and Arial Narrow is the game's chat font. The \"Lootique\""
+        .. " title keeps its own.")
     -- Window scale, text size and window size: numbers to type in, or nudge with - and +.
     local minScale, maxScale = addon.GetWindowScaleRange()
     layout:Label("Window scale", LEFT + 4)
@@ -424,8 +470,9 @@ local function BuildSettings(content, skin)
         "guideStamps", true, Redraw)
     layout:Check("Show BiS-PvP stamps", "Marks your spec's best PvP gear. PvE comes first: gear the guide ranks keeps"
         .. " its own stamp and says \"BiS for PvP\" beside it.", "pvpStamps", true, Redraw)
-    layout:Check("Show green upgrade arrows", "A small green arrow on an item's icon when your spec's guide ranks it"
-        .. " above what you wear in that slot.", "upgradeArrows", true, Redraw)
+    layout:Check("Show green upgrade arrows", "A small green arrow on an item's icon when it's an upgrade over what you"
+        .. " wear: better stats for your spec, or a higher guide rank for effects and set pieces.", "upgradeArrows", true,
+        Redraw)
     layout:Check("Show PvP notes", "Adds \"Good for PvP: high Stamina\" to gear with lots of Stamina and stats your"
         .. " spec uses.", "pvpNotes", true, Redraw)
     layout:Check("Show spell school notes", "For Mages and Warlocks: gear that only helps one school of spells says"
@@ -529,6 +576,21 @@ end
 
 -- Popups shared by both pages.
 local function RegisterPopups()
+    StaticPopupDialogs[SWITCH_THEME] = {
+        text = "Switch Lootique to the %s theme? This reloads your interface.",
+        button1 = RELOADUI or "Reload",
+        button2 = CANCEL or "Cancel",
+        OnAccept = function(_, key)
+            addon.SetTheme(key)
+            ReloadUI()
+        end,
+        OnCancel = function()
+            RefreshPages()
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+    }
     StaticPopupDialogs[CLEAR_CHARACTER] = {
         text = "Clear all saved items from this character's Lootique wish list?",
         button1 = DELETE or "Delete",
@@ -550,6 +612,7 @@ local function RegisterPopups()
             for _, key in ipairs(SETTING_KEYS) do preferences[key] = nil end
             addon.SetWindowScale(1)
             addon.SetTextSize(1)
+            addon.ApplyFont()
             addon.ResetWindowPosition()
             PositionMinimapButton()
             UpdateMinimapVisibility()
@@ -558,6 +621,8 @@ local function RegisterPopups()
             if addon.ScanAcquired then addon.ScanAcquired() end
             RefreshPages()
             SetStatus("Settings reset.")
+            -- Back to the Ledger theme: that one shows after a reload.
+            if addon.GetTheme() ~= theme.key then StaticPopup_Show(SWITCH_THEME, "Ledger", nil, "ledger") end
         end,
         timeout = 0,
         whileDead = true,
@@ -621,7 +686,8 @@ function addon.CreateSettingsPage(parent)
     theme.Roller(footer)
     local note = theme.Label(footer, "Small", colors.rollerText)
     note:SetPoint("LEFT", 20, 0)
-    note:SetText("Changes apply at once. The same settings are in the game's Options, under AddOns > Lootique.")
+    note:SetText("Changes apply at once (a new theme after a reload). The same settings are also in the game's"
+        .. " Options, under AddOns > Lootique.")
 
     local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
     local page
@@ -636,7 +702,7 @@ function addon.CreateSettingsPage(parent)
             end
         end
         if self.content then self.content:Hide() end
-        local key = math.floor((theme.textScale or 1) * 100 + 0.5)
+        local key = math.floor((theme.textScale or 1) * 100 + 0.5) .. theme.fontFace
         local layout = built[key]
         if layout then
             layout.page.active = true
@@ -682,7 +748,9 @@ events:SetScript("OnEvent", function(self)
     self:UnregisterEvent("PLAYER_LOGIN")
     -- Saved data is checked and migrated before anything reads it.
     addon.MigrateSavedData()
+    addon.ApplyTheme()
     addon.ApplyTextSize()
+    addon.ApplyFont()
     addon.RegisterCurrentCharacter()
     RegisterSettings()
     CreateMinimapButton()

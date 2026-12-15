@@ -54,7 +54,7 @@ local classTrees = {
     { "WARRIOR", "Warrior", {
         { key = "arms", name = "Arms", title = "Arms Warrior", role = "melee", weapons = "twoHand", group = "warrior" },
         { key = "fury", name = "Fury", title = "Fury Warrior", role = "melee", guide = "warrior-dps", weapons = "dualWield",
-            weaponTypes = { "axe", "mace", "sword", "fist" }, group = "warrior" },
+            weaponTypes = { "axe", "mace", "sword", "fist", "dagger" }, group = "warrior" },
         { key = "protection", name = "Protection", title = "Prot Warrior", role = "tank", weapons = "shield", group = "tanks" },
     } },
 }
@@ -272,6 +272,15 @@ function addon.FitsSpecWeapons(inventory, spec)
         return false
     end
     return true
+end
+
+-- Whether the spec holds this kind of item in a hand ("main" or "off"): a Fury Warrior's one-hander goes in either,
+-- a tank's only in the main hand. Specs without a weapon setup hold anything their class can.
+function addon.SpecHoldsInHand(spec, equipLoc, hand)
+    local setup = spec and weaponSetups[spec.weapons]
+    if not setup then return true end
+    local locations = setup[hand]
+    return locations ~= nil and locations[equipLoc] == true
 end
 
 -- Whether the spec fights with a weapon type (an item subclass). Specs without a list take any their class can use.

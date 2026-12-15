@@ -10,7 +10,80 @@ local empty = {}
 
 local guides = {}
 
-local function BuildGuide(key, classToken, label, list)
+-- Hand-set picks (1.4.0) stand over the guides, from the stage each item can be had in (1 pre-raid ... 5
+-- Naxxramas). They lead their rank in this order. guides: the guide keys, or all of a class's guides (byClass, its
+-- own item for each class, such as Atiesh). trinket: once one of a spec's picked trinkets can be had, every other
+-- trinket ranks this at best (3 Good for physical damage dealers, 2 Great for healers).
+local WARRIOR = { "warrior-dps" }
+local ROGUE = { "rogue-dps" }
+local OTHER_PHYSICAL = { "hunter-dps", "shaman-enhancement", "paladin-retribution", "druid-feral-combat" }
+local PHYSICAL = { "warrior-dps", "rogue-dps", "hunter-dps", "shaman-enhancement", "paladin-retribution",
+    "druid-feral-combat" }
+local HEALERS = { "paladin-holy", "shaman-resto", "priest-healing", "druid-resto" }
+local KISS, CREST, MARK, BADGE = 22954, 23041, 23206, 21670 -- Kiss of the Spider, Slayer's Crest, Mark of the Champion
+local EARTHSTRIKE, JOM_GABBAR, DRAKE_FANG = 21180, 23570, 19406
+local GUIDE_PICKS = {
+    -- Atiesh leads the weapons of every spec of each class that can wield it.
+    { item = { MAGE = 22589, WARLOCK = 22630, PRIEST = 22631, DRUID = 22632 }, stage = 5, rank = 1, byClass = true },
+    -- Hammer of the Twisting Nether for the healers who can't wield Atiesh.
+    { item = 23056, stage = 5, rank = 1, guides = { "paladin-holy", "shaman-resto" } },
+    { item = 22807, stage = 5, rank = 1, guides = { "mage-dps", "warlock-dps" } }, -- Wraith Blade
+    { item = 22988, stage = 5, rank = 1, guides = { "priest-shadow", "druid-balance", "shaman-elemental" } }, -- The End of Dreams
+    -- Trinkets. Kiss of the Spider, Slayer's Crest and Mark of the Champion lead for every physical damage dealer.
+    -- Warriors: then Badge of the Swarmguard (also BiS), Earthstrike, Jom Gabbar and Drake Fang Talisman (Great).
+    -- Rogues: Badge and Drake Fang Talisman are Great. Hunters, Enhancement, Retribution and Feral DPS: Badge is BiS
+    -- too, after the other three, then Jom Gabbar and Earthstrike Great. Hand of Justice and the like are Good at best.
+    { item = KISS, stage = 5, rank = 1, guides = PHYSICAL, trinket = 3 },
+    { item = CREST, stage = 5, rank = 1, guides = PHYSICAL, trinket = 3 },
+    { item = MARK, stage = 5, rank = 1, guides = PHYSICAL, trinket = 3 },
+    { item = BADGE, stage = 4, rank = 1, guides = WARRIOR, trinket = 3 },
+    { item = BADGE, stage = 4, rank = 1, guides = OTHER_PHYSICAL, trinket = 3 },
+    { item = BADGE, stage = 4, rank = 2, guides = ROGUE, trinket = 3 },
+    { item = EARTHSTRIKE, stage = 4, rank = 2, guides = WARRIOR, trinket = 3 },
+    { item = JOM_GABBAR, stage = 4, rank = 2, guides = WARRIOR, trinket = 3 },
+    { item = DRAKE_FANG, stage = 3, rank = 2, guides = WARRIOR, trinket = 3 },
+    { item = DRAKE_FANG, stage = 3, rank = 2, guides = ROGUE, trinket = 3 },
+    { item = JOM_GABBAR, stage = 4, rank = 2, guides = OTHER_PHYSICAL, trinket = 3 },
+    { item = EARTHSTRIKE, stage = 4, rank = 2, guides = OTHER_PHYSICAL, trinket = 3 },
+    -- Healers: Eye of the Dead first, then Rejuvenating Gem; every other trinket is Great at best.
+    { item = 23047, stage = 5, rank = 1, guides = HEALERS, trinket = 2 }, -- Eye of the Dead
+    { item = 19395, stage = 3, rank = 1, guides = HEALERS, trinket = 2 }, -- Rejuvenating Gem
+}
+local picksByGuide = {}
+for place, rule in ipairs(GUIDE_PICKS) do
+    for _, key in ipairs(rule.guides or empty) do
+        picksByGuide[key] = picksByGuide[key] or {}
+        table.insert(picksByGuide[key], { rule = rule, place = place, item = rule.item })
+    end
+end
+
+-- Puts the hand-set picks over a guide built for a stage. A picked item keeps the guide's note.
+local function ApplyGuidePicks(guide, stageIndex)
+    local picks = {}
+    for _, pick in ipairs(picksByGuide[guide.key] or empty) do picks[#picks + 1] = pick end
+    for place, rule in ipairs(GUIDE_PICKS) do
+        if rule.byClass and rule.item[guide.classToken] then
+            picks[#picks + 1] = { rule = rule, place = place, item = rule.item[guide.classToken] }
+        end
+    end
+    table.sort(picks, function(a, b) return a.place < b.place end)
+    local applied = false
+    for _, pick in ipairs(picks) do
+        if stageIndex >= pick.rule.stage then
+            if not applied then
+                -- Picked items come first in their rank; the guide's own order follows.
+                for _, item in pairs(guide.items) do item.order = item.order + #GUIDE_PICKS end
+                applied = true
+            end
+            local item = guide.items[pick.item]
+            guide.items[pick.item] = { guide = guide, rank = pick.rule.rank, note = item and item.note,
+                order = pick.place, pinned = true }
+            if pick.rule.trinket then guide.capTrinkets = pick.rule.trinket end
+        end
+    end
+end
+
+local function BuildGuide(key, classToken, label, list, stageIndex)
     local guide = { key = key, classToken = classToken, label = label, items = {} }
     local order = 0
     for index = 1, #list, 3 do
@@ -28,11 +101,12 @@ local function BuildGuide(key, classToken, label, list)
             pick.note = note
         end
     end
+    ApplyGuidePicks(guide, stageIndex)
     return guide
 end
 
 local function G(key, classToken, label, list)
-    guides[key] = BuildGuide(key, classToken, label, list)
+    guides[key] = BuildGuide(key, classToken, label, list, 5)
 end
 
 G("druid-balance", "DRUID", "Balance Druid DPS", {
@@ -154,7 +228,7 @@ G("druid-resto", "DRUID", "Druid Healer", {
 -- rings
 22939,1,"", 19382,1,"", 21620,1,"", 19140,2,"", 19863,3,"", 19920,3,"", 13178,3,"", 22334,3,"", 16058,3,"", 19397,3,"", 22339,4,"Spell hit option",
 -- trinkets
-19955,1,"", 23047,1,"", 19395,1,"", 20636,1,"", 19950,2,"", 18469,2,"", 12930,2,"", 22268,2,"", 21625,2,"", 11819,4,"", 11832,4,"",
+19955,1,"", 23047,1,"", 19395,1,"", 20636,1,"", 19950,2,"", 18470,2,"", 12930,2,"", 22268,2,"", 21625,2,"", 11819,4,"", 11832,4,"",
 -- main hand
 23056,1,"", 21839,2,"", 22942,2,"", 23464,2,"PvP rank 14", 23454,2,"PvP rank 14", 21523,2,"", 19360,3,"", 19347,3,"", 19890,3,"", 17105,4,"", 11923,4,"",
 -- off hand
@@ -693,10 +767,13 @@ end
 
 local function DeriveGuide(base, key)
     local rule = DERIVED_GUIDES[key]
-    local guide = { key = key, classToken = base.classToken, label = base.label, items = {} }
+    local guide = { key = key, classToken = base.classToken, label = base.label, items = {},
+        capTrinkets = base.capTrinkets }
     for itemID, pick in pairs(base.items) do
         local note, keep = BuildNote(pick.note, rule)
-        if keep and HelpsSkills(itemID, rule) then guide.items[itemID] = { guide = guide, rank = pick.rank, note = note, order = pick.order } end
+        if keep and HelpsSkills(itemID, rule) then
+            guide.items[itemID] = { guide = guide, rank = pick.rank, note = note, order = pick.order, pinned = pick.pinned }
+        end
     end
     return guide
 end
@@ -758,7 +835,7 @@ StageGuide = function(stage, guideKey)
                     end
                 end
             end
-            guide = BuildGuide(guideKey, naxx.classToken, naxx.label, list)
+            guide = BuildGuide(guideKey, naxx.classToken, naxx.label, list, STAGE_INDEX[stage])
         end
         cache[guideKey] = guide
     end
@@ -773,7 +850,8 @@ function addon.IsBeyondStage(item)
     return needed ~= nil and needed > stage
 end
 
-local function GuideFor(classToken, guideKey)
+-- stage: the picked stage when nil.
+local function GuideFor(classToken, guideKey, stage)
     if not (guideKey and guides[guideKey] and guides[guideKey].classToken == classToken) then
         guideKey = defaultGuides[classToken]
     end
@@ -781,7 +859,7 @@ local function GuideFor(classToken, guideKey)
     if not naxx then return nil end
     -- A spec with no guide for the picked stage uses the next stage's guide (Protection Paladins have no
     -- pre-raid guide, so they get the Molten Core one).
-    local index = STAGE_INDEX[addon.GetBisStage()]
+    local index = STAGE_INDEX[stage or addon.GetBisStage()]
     for step = index, #STAGE_ORDER - 1 do
         local guide = StageGuide(STAGE_ORDER[step], guideKey)
         if guide then return guide end
@@ -884,122 +962,122 @@ local TWO_HANDERS = {
 -- scores (0 where the class or hand can't hold it) and note, by item.
 -- BEGIN ONE-HANDERS (tools/weapon_ranks.py)
 local ONE_HANDERS = {
-    { 2244, 7, 1, 27.27, 4.02, 27.10, 3.85, "" }, -- Krol Blade
-    { 10837, 0, 1, 22.97, 4.64, 0.00, 0.00, "" }, -- Tooth of Eranikus
-    { 11120, 4, 1, 23.13, 2.85, 22.88, 2.60, "" }, -- Belgrom's Hammer
-    { 11684, 4, 1, 24.94, 4.63, 24.94, 4.63, "" }, -- Ironfoe
-    { 11702, 0, 1, 21.80, 3.66, 0.00, 0.00, "" }, -- Grizzle's Skinner
-    { 11743, 13, 1, 13.13, 5.19, 12.88, 4.94, "" }, -- Rockfist
-    { 11805, 4, 1, 18.50, 3.93, 18.38, 3.80, "" }, -- Rubidium Hammer
-    { 11964, 4, 1, 15.22, 5.31, 15.22, 5.31, "" }, -- Swiftstrike Cudgel
-    { 12061, 7, 1, 21.47, 3.54, 21.47, 3.54, "" }, -- Blade of Reckoning
-    { 12062, 15, 1, 0.00, 0.00, 13.86, 7.10, "Dagger skill" }, -- Skilled Fighting Blade
-    { 12584, 7, 2, 35.19, 5.55, 35.19, 5.55, "PvP rank 14" }, -- Grand Marshal's Longsword
-    { 12590, 15, 1, 0.00, 0.00, 19.10, 5.86, "" }, -- Felstriker
-    { 12773, 0, 1, 16.64, 3.93, 0.00, 0.00, "" }, -- Ornate Thorium Handaxe
-    { 12774, 0, 1, 19.66, 4.22, 0.00, 0.00, "" }, -- Dawn's Edge
-    { 12783, 15, 1, 0.00, 0.00, 18.22, 5.73, "" }, -- Heartseeker
+    { 2244, 7, 1, 27.27, 36.46, 27.10, 36.21, "" }, -- Krol Blade
+    { 10837, 0, 1, 22.97, 36.30, 0.00, 0.00, "" }, -- Tooth of Eranikus
+    { 11120, 4, 1, 23.13, 27.57, 22.88, 27.21, "" }, -- Belgrom's Hammer
+    { 11684, 4, 1, 24.94, 41.97, 24.94, 41.97, "" }, -- Ironfoe
+    { 11702, 0, 1, 21.80, 34.35, 0.00, 0.00, "" }, -- Grizzle's Skinner
+    { 11743, 13, 1, 13.13, 38.07, 12.88, 37.71, "" }, -- Rockfist
+    { 11805, 4, 1, 18.50, 37.11, 18.38, 36.93, "" }, -- Rubidium Hammer
+    { 11964, 4, 1, 15.22, 37.29, 15.22, 37.29, "" }, -- Swiftstrike Cudgel
+    { 12061, 7, 1, 21.47, 33.62, 21.47, 33.62, "" }, -- Blade of Reckoning
+    { 12062, 15, 1, 0.00, 41.64, 13.86, 41.64, "Dagger skill" }, -- Skilled Fighting Blade
+    { 12584, 7, 2, 35.19, 54.80, 35.19, 54.80, "PvP rank 14" }, -- Grand Marshal's Longsword
+    { 12590, 15, 1, 0.00, 48.55, 19.10, 48.55, "" }, -- Felstriker
+    { 12773, 0, 1, 16.64, 34.10, 0.00, 0.00, "" }, -- Ornate Thorium Handaxe
+    { 12774, 0, 1, 19.66, 36.75, 0.00, 0.00, "" }, -- Dawn's Edge
+    { 12783, 15, 1, 0.00, 45.08, 18.22, 44.93, "" }, -- Heartseeker
     { 12940, 7, 1, 27.36, 0.00, 27.26, 0.00, "" }, -- Dal'Rend's Sacred Charge
-    { 13182, 7, 1, 19.66, 3.93, 19.48, 3.76, "" }, -- Phase Blade
-    { 13204, 4, 1, 18.05, 4.83, 17.82, 4.61, "" }, -- Bashguuder
-    { 13368, 15, 1, 0.00, 0.00, 15.41, 6.57, "" }, -- Bonescraper
-    { 15705, 7, 1, 22.05, 3.02, 21.85, 2.82, "" }, -- Tidecrest Blade
-    { 15706, 15, 1, 0.00, 0.00, 13.98, 4.89, "" }, -- Hunt Tracker Blade
-    { 15806, 7, 1, 17.83, 5.23, 17.72, 5.12, "" }, -- Mirah's Song
-    { 16345, 7, 2, 35.19, 5.55, 35.19, 5.55, "PvP rank 14" }, -- High Warlord's Blade
-    { 17016, 0, 2, 24.17, 4.06, 0.00, 0.00, "" }, -- Dark Iron Destroyer
-    { 17068, 0, 2, 34.85, 4.64, 0.00, 0.00, "" }, -- Deathbringer
-    { 17075, 7, 2, 31.04, 4.75, 31.04, 4.75, "" }, -- Vis'kag the Bloodletter
-    { 17112, 4, 2, 30.34, 4.43, 30.34, 4.43, "" }, -- Empyrean Demolisher
-    { 18044, 4, 1, 24.11, 2.97, 24.17, 3.03, "" }, -- Hurley's Tankard
-    { 18202, 13, 2, 0.00, 6.55, 0.00, 6.60, "" }, -- Eskhandar's Left Claw
+    { 13182, 7, 1, 19.66, 37.37, 19.48, 37.12, "" }, -- Phase Blade
+    { 13204, 4, 1, 18.05, 41.59, 17.82, 41.27, "" }, -- Bashguuder
+    { 13368, 15, 1, 0.00, 46.29, 15.41, 46.29, "" }, -- Bonescraper
+    { 15705, 7, 1, 22.05, 30.11, 21.85, 29.82, "" }, -- Tidecrest Blade
+    { 15706, 15, 1, 0.00, 37.85, 13.98, 37.99, "" }, -- Hunt Tracker Blade
+    { 15806, 7, 1, 17.83, 42.62, 17.72, 42.46, "" }, -- Mirah's Song
+    { 16345, 7, 2, 35.19, 54.80, 35.19, 54.80, "PvP rank 14" }, -- High Warlord's Blade
+    { 17016, 0, 2, 24.17, 40.42, 0.00, 0.00, "" }, -- Dark Iron Destroyer
+    { 17068, 0, 2, 34.85, 50.70, 0.00, 0.00, "" }, -- Deathbringer
+    { 17075, 7, 2, 31.04, 51.41, 31.04, 51.41, "" }, -- Vis'kag the Bloodletter
+    { 17112, 4, 2, 30.34, 43.46, 30.34, 43.46, "" }, -- Empyrean Demolisher
+    { 18044, 4, 1, 24.11, 32.61, 24.17, 32.70, "" }, -- Hurley's Tankard
+    { 18202, 13, 2, 0.00, 51.96, 0.00, 52.04, "" }, -- Eskhandar's Left Claw
     { 18203, 13, 2, 17.68, 0.00, 17.73, 0.00, "" }, -- Eskhandar's Right Claw
-    { 18310, 7, 1, 21.34, 3.42, 21.41, 3.48, "" }, -- Fiendish Machete
-    { 18347, 0, 1, 17.75, 4.24, 0.00, 0.00, "" }, -- Well Balanced Axe
-    { 18376, 4, 1, 21.59, 4.05, 21.42, 3.87, "" }, -- Timeworn Mace
-    { 18392, 15, 1, 0.00, 0.00, 0.00, 8.77, "Dagger skill" }, -- Distracting Dagger
-    { 18462, 13, 1, 16.21, 4.38, 16.01, 4.18, "" }, -- Jagged Bone Fist
-    { 18463, 7, 1, 21.32, 3.39, 21.32, 3.39, "" }, -- Ogre Pocket Knife
-    { 18484, 7, 1, 23.26, 4.03, 23.26, 4.03, "" }, -- Cho'Rush's Blade
-    { 18498, 0, 1, 17.84, 4.41, 0.00, 0.00, "" }, -- Hedgecutter
-    { 18671, 4, 1, 23.99, 3.24, 23.86, 3.11, "" }, -- Baron Charr's Sceptre
-    { 18683, 4, 1, 23.81, 3.57, 23.63, 3.39, "" }, -- Hammer of the Vesper
-    { 18737, 0, 1, 17.59, 5.26, 0.00, 0.00, "" }, -- Bone Slicing Hatchet
-    { 18805, 15, 2, 0.00, 0.00, 20.62, 7.66, "" }, -- Core Hound Tooth
-    { 18816, 15, 2, 0.00, 0.00, 24.01, 6.98, "" }, -- Perdition's Blade
-    { 18827, 0, 2, 35.19, 5.55, 0.00, 0.00, "PvP rank 14" }, -- Grand Marshal's Handaxe
-    { 18828, 0, 2, 35.19, 5.55, 0.00, 0.00, "PvP rank 14" }, -- High Warlord's Cleaver
-    { 18832, 7, 2, 29.61, 5.67, 29.50, 5.55, "" }, -- Brutality Blade
-    { 18838, 15, 2, 0.00, 0.00, 26.22, 7.40, "PvP rank 14" }, -- Grand Marshal's Dirk
-    { 18840, 15, 2, 0.00, 0.00, 26.22, 7.40, "PvP rank 14" }, -- High Warlord's Razor
+    { 18310, 7, 1, 21.34, 36.02, 21.41, 36.11, "" }, -- Fiendish Machete
+    { 18347, 0, 1, 17.75, 37.66, 0.00, 0.00, "" }, -- Well Balanced Axe
+    { 18376, 4, 1, 21.59, 39.68, 21.42, 39.43, "" }, -- Timeworn Mace
+    { 18392, 15, 1, 0.00, 47.80, 0.00, 47.80, "Dagger skill" }, -- Distracting Dagger
+    { 18462, 13, 1, 16.21, 37.90, 16.01, 37.62, "" }, -- Jagged Bone Fist
+    { 18463, 7, 1, 21.32, 33.40, 21.32, 33.40, "" }, -- Ogre Pocket Knife
+    { 18484, 7, 1, 23.26, 38.00, 23.26, 38.00, "" }, -- Cho'Rush's Blade
+    { 18498, 0, 1, 17.84, 40.58, 0.00, 0.00, "" }, -- Hedgecutter
+    { 18671, 4, 1, 23.99, 34.70, 23.86, 34.52, "" }, -- Baron Charr's Sceptre
+    { 18683, 4, 1, 23.81, 36.95, 23.63, 36.70, "" }, -- Hammer of the Vesper
+    { 18737, 0, 1, 17.59, 43.53, 0.00, 0.00, "" }, -- Bone Slicing Hatchet
+    { 18805, 15, 2, 0.00, 56.04, 20.62, 56.04, "" }, -- Core Hound Tooth
+    { 18816, 15, 2, 0.00, 60.55, 24.01, 60.55, "" }, -- Perdition's Blade
+    { 18827, 0, 2, 35.19, 54.80, 0.00, 0.00, "PvP rank 14" }, -- Grand Marshal's Handaxe
+    { 18828, 0, 2, 35.19, 54.80, 0.00, 0.00, "PvP rank 14" }, -- High Warlord's Cleaver
+    { 18832, 7, 2, 29.61, 50.05, 29.50, 49.89, "" }, -- Brutality Blade
+    { 18838, 15, 2, 0.00, 61.57, 26.22, 61.57, "PvP rank 14" }, -- Grand Marshal's Dirk
+    { 18840, 15, 2, 0.00, 61.57, 26.22, 61.57, "PvP rank 14" }, -- High Warlord's Razor
     { 18843, 13, 2, 35.19, 0.00, 35.19, 0.00, "PvP rank 14" }, -- Grand Marshal's Right Hand Blade
     { 18844, 13, 2, 35.19, 0.00, 35.19, 0.00, "PvP rank 14" }, -- High Warlord's Right Claw
-    { 18847, 13, 2, 0.00, 5.55, 0.00, 5.55, "PvP rank 14" }, -- Grand Marshal's Left Hand Blade
-    { 18848, 13, 2, 0.00, 5.55, 0.00, 5.55, "PvP rank 14" }, -- High Warlord's Left Claw
-    { 18865, 4, 2, 35.19, 5.55, 35.19, 5.55, "PvP rank 14" }, -- Grand Marshal's Punisher
-    { 18866, 4, 2, 35.19, 5.55, 35.19, 5.55, "PvP rank 14" }, -- High Warlord's Bludgeon
-    { 19019, 7, 3, 21.71, 5.84, 21.78, 5.90, "" }, -- Thunderfury, Blessed Blade of the Windseeker
-    { 19099, 15, 1, 0.00, 0.00, 19.04, 5.22, "" }, -- Glacial Blade
-    { 19100, 15, 1, 0.00, 0.00, 19.04, 5.22, "" }, -- Electrified Dagger
-    { 19103, 0, 1, 26.87, 3.91, 0.00, 0.00, "" }, -- Frostbite
-    { 19104, 4, 1, 26.87, 3.91, 26.50, 3.53, "" }, -- Stormstrike Hammer
-    { 19335, 4, 3, 30.63, 4.64, 30.41, 4.41, "" }, -- Spineshatter
-    { 19346, 15, 3, 0.00, 0.00, 23.37, 6.94, "" }, -- Dragonfang Blade
-    { 19351, 7, 3, 27.49, 7.12, 27.49, 7.12, "Sword skill" }, -- Maladath, Runed Blade of the Black Flight
-    { 19352, 7, 3, 33.13, 5.72, 32.96, 5.55, "" }, -- Chromatically Tempered Sword
-    { 19362, 0, 3, 27.14, 5.53, 0.00, 0.00, "" }, -- Doom's Edge
-    { 19363, 0, 3, 31.30, 6.36, 0.00, 0.00, "" }, -- Crul'shorukh, Edge of Chaos
+    { 18847, 13, 2, 0.00, 54.80, 0.00, 54.80, "PvP rank 14" }, -- Grand Marshal's Left Hand Blade
+    { 18848, 13, 2, 0.00, 54.80, 0.00, 54.80, "PvP rank 14" }, -- High Warlord's Left Claw
+    { 18865, 4, 2, 35.19, 54.80, 35.19, 54.80, "PvP rank 14" }, -- Grand Marshal's Punisher
+    { 18866, 4, 2, 35.19, 54.80, 35.19, 54.80, "PvP rank 14" }, -- High Warlord's Bludgeon
+    { 19019, 7, 3, 21.71, 44.65, 21.78, 44.73, "" }, -- Thunderfury, Blessed Blade of the Windseeker
+    { 19099, 15, 1, 0.00, 44.54, 19.04, 44.71, "" }, -- Glacial Blade
+    { 19100, 15, 1, 0.00, 44.54, 19.04, 44.71, "" }, -- Electrified Dagger
+    { 19103, 0, 1, 26.87, 38.41, 0.00, 0.00, "" }, -- Frostbite
+    { 19104, 4, 1, 26.87, 38.41, 26.50, 37.88, "" }, -- Stormstrike Hammer
+    { 19335, 4, 3, 30.63, 50.57, 30.41, 50.24, "" }, -- Spineshatter
+    { 19346, 15, 3, 0.00, 57.63, 23.37, 57.92, "" }, -- Dragonfang Blade
+    { 19351, 7, 3, 27.49, 56.29, 27.49, 56.29, "Sword skill" }, -- Maladath, Runed Blade of the Black Flight
+    { 19352, 7, 3, 33.13, 55.71, 32.96, 55.46, "" }, -- Chromatically Tempered Sword
+    { 19362, 0, 3, 27.14, 50.77, 0.00, 0.00, "" }, -- Doom's Edge
+    { 19363, 0, 3, 31.30, 61.86, 0.00, 0.00, "" }, -- Crul'shorukh, Edge of Chaos
     { 19365, 13, 3, 32.44, 0.00, 32.11, 0.00, "" }, -- Claw of the Black Drake
-    { 19542, 15, 1, 0.00, 0.00, 18.02, 5.53, "" }, -- Scout's Blade
-    { 19546, 15, 1, 0.00, 0.00, 18.02, 5.53, "" }, -- Sentinel's Blade
-    { 19550, 7, 1, 26.28, 3.72, 25.96, 3.40, "" }, -- Legionnaire's Sword
-    { 19554, 7, 1, 26.28, 3.72, 25.96, 3.40, "" }, -- Protector's Sword
-    { 19859, 15, 3, 0.00, 0.00, 23.16, 6.69, "" }, -- Fang of the Faceless
+    { 19542, 15, 1, 0.00, 44.42, 18.02, 44.65, "" }, -- Scout's Blade
+    { 19546, 15, 1, 0.00, 44.42, 18.02, 44.65, "" }, -- Sentinel's Blade
+    { 19550, 7, 1, 26.28, 37.16, 25.96, 36.70, "" }, -- Legionnaire's Sword
+    { 19554, 7, 1, 26.28, 37.16, 25.96, 36.70, "" }, -- Protector's Sword
+    { 19859, 15, 3, 0.00, 52.56, 23.16, 52.56, "" }, -- Fang of the Faceless
     { 19865, 7, 3, 21.28, 0.00, 21.28, 0.00, "" }, -- Warblade of the Hakkari
-    { 19866, 7, 3, 0.00, 6.64, 0.00, 6.64, "" }, -- Warblade of the Hakkari
+    { 19866, 7, 3, 0.00, 51.62, 0.00, 51.62, "" }, -- Warblade of the Hakkari
     { 19896, 13, 3, 24.30, 0.00, 24.30, 0.00, "" }, -- Thekal's Grasp
-    { 19901, 7, 3, 25.63, 3.88, 25.63, 3.88, "" }, -- Zulian Slicer
-    { 19908, 4, 3, 25.59, 4.28, 25.59, 4.28, "Mace skill" }, -- Sceptre of Smiting
-    { 19921, 0, 3, 23.92, 4.56, 0.00, 0.00, "Axe skill; Tiger or Strength suffix" }, -- Zulian Hacker
-    { 19968, 7, 3, 19.57, 5.32, 19.40, 5.14, "" }, -- Fiery Retributer
-    { 20577, 7, 2, 31.22, 4.70, 31.22, 4.70, "" }, -- Nightmare Blade
-    { 20578, 15, 2, 0.00, 0.00, 22.24, 6.43, "" }, -- Emerald Dragonfang
-    { 20580, 4, 2, 23.27, 6.16, 22.94, 5.84, "" }, -- Hammer of Bestial Fury
-    { 20657, 15, 1, 0.00, 0.00, 18.99, 4.76, "" }, -- Crystal Tipped Stiletto
-    { 20675, 0, 1, 24.41, 3.96, 0.00, 0.00, "" }, -- Soulrender
-    { 20723, 0, 1, 24.23, 3.29, 0.00, 0.00, "" }, -- Brann's Trusty Pick
-    { 21126, 15, 4, 0.00, 0.00, 26.18, 9.83, "Dagger skill" }, -- Death's Sting
-    { 21242, 0, 4, 33.87, 5.76, 0.00, 0.00, "" }, -- Blessed Qiraji War Axe
-    { 21244, 15, 4, 0.00, 0.00, 25.55, 9.58, "" }, -- Blessed Qiraji Pugio
-    { 21268, 4, 4, 27.96, 6.28, 27.71, 6.03, "" }, -- Blessed Qiraji War Hammer
-    { 21392, 0, 4, 25.19, 5.87, 0.00, 0.00, "" }, -- Sickle of Unyielding Strength
-    { 21404, 15, 4, 0.00, 0.00, 23.55, 7.92, "" }, -- Dagger of Veiled Shadows
-    { 21498, 15, 4, 0.00, 0.00, 21.68, 5.57, "" }, -- Qiraji Sacrificial Dagger
-    { 21520, 7, 4, 27.28, 6.45, 27.07, 6.24, "" }, -- Ravencrest's Legacy
-    { 21522, 15, 4, 0.00, 0.00, 23.02, 7.62, "" }, -- Shadowsong's Sorrow
-    { 21650, 7, 4, 35.22, 5.42, 35.22, 5.42, "" }, -- Ancient Qiraji Ripper
+    { 19901, 7, 3, 25.63, 41.48, 25.63, 41.48, "" }, -- Zulian Slicer
+    { 19908, 4, 3, 25.59, 38.91, 25.59, 38.91, "Mace skill" }, -- Sceptre of Smiting
+    { 19921, 0, 3, 23.92, 40.42, 0.00, 0.00, "Axe skill; Tiger or Strength suffix" }, -- Zulian Hacker
+    { 19968, 7, 3, 19.57, 46.72, 19.40, 46.47, "" }, -- Fiery Retributer
+    { 20577, 7, 2, 31.22, 48.49, 31.22, 48.49, "" }, -- Nightmare Blade
+    { 20578, 15, 2, 0.00, 54.64, 22.24, 54.86, "" }, -- Emerald Dragonfang
+    { 20580, 4, 2, 23.27, 54.05, 22.94, 53.58, "" }, -- Hammer of Bestial Fury
+    { 20657, 15, 1, 0.00, 41.08, 18.99, 41.08, "" }, -- Crystal Tipped Stiletto
+    { 20675, 0, 1, 24.41, 38.05, 0.00, 0.00, "" }, -- Soulrender
+    { 20723, 0, 1, 24.23, 32.57, 0.00, 0.00, "" }, -- Brann's Trusty Pick
+    { 21126, 15, 4, 0.00, 70.32, 26.18, 70.32, "Dagger skill" }, -- Death's Sting
+    { 21242, 0, 4, 33.87, 57.65, 0.00, 0.00, "" }, -- Blessed Qiraji War Axe
+    { 21244, 15, 4, 0.00, 66.34, 25.55, 66.34, "" }, -- Blessed Qiraji Pugio
+    { 21268, 4, 4, 27.96, 60.68, 27.71, 60.32, "" }, -- Blessed Qiraji War Hammer
+    { 21392, 0, 4, 25.19, 52.07, 0.00, 0.00, "" }, -- Sickle of Unyielding Strength
+    { 21404, 15, 4, 0.00, 56.26, 23.55, 56.27, "" }, -- Dagger of Veiled Shadows
+    { 21498, 15, 4, 0.00, 49.62, 21.68, 49.62, "" }, -- Qiraji Sacrificial Dagger
+    { 21520, 7, 4, 27.28, 58.04, 27.07, 57.74, "" }, -- Ravencrest's Legacy
+    { 21522, 15, 4, 0.00, 60.94, 23.02, 60.85, "" }, -- Shadowsong's Sorrow
+    { 21650, 7, 4, 35.22, 54.18, 35.22, 54.18, "" }, -- Ancient Qiraji Ripper
     { 21673, 13, 4, 22.67, 0.00, 22.67, 0.00, "" }, -- Silithid Claw
-    { 21715, 4, 4, 31.06, 5.36, 31.06, 5.36, "" }, -- Sand Polished Hammer
-    { 21837, 4, 4, 22.94, 8.63, 22.94, 8.63, "Mace skill" }, -- Anubisath Warhammer
-    { 22317, 13, 1, 15.99, 6.03, 16.01, 6.06, "" }, -- Lefty's Brass Knuckle
-    { 22322, 4, 1, 16.95, 5.79, 16.95, 5.79, "" }, -- The Jaw Breaker
-    { 22377, 15, 1, 0.00, 0.00, 19.19, 5.37, "" }, -- The Thunderwood Poker
-    { 22378, 7, 1, 27.66, 3.70, 27.66, 3.70, "" }, -- Ravenholdt Slicer
-    { 22384, 4, 1, 29.47, 5.39, 29.47, 5.39, "" }, -- Persuader
+    { 21715, 4, 4, 31.06, 50.75, 31.06, 50.75, "" }, -- Sand Polished Hammer
+    { 21837, 4, 4, 22.94, 56.57, 22.94, 56.57, "Mace skill" }, -- Anubisath Warhammer
+    { 22317, 13, 1, 15.99, 44.75, 16.01, 44.79, "" }, -- Lefty's Brass Knuckle
+    { 22322, 4, 1, 16.95, 44.38, 16.95, 44.38, "" }, -- The Jaw Breaker
+    { 22377, 15, 1, 0.00, 44.70, 19.19, 44.93, "" }, -- The Thunderwood Poker
+    { 22378, 7, 1, 27.66, 37.61, 27.66, 37.61, "" }, -- Ravenholdt Slicer
+    { 22384, 4, 1, 29.47, 43.35, 29.47, 43.35, "" }, -- Persuader
     { 22404, 13, 1, 24.49, 0.00, 24.49, 0.00, "" }, -- Willey's Back Scratcher
-    { 22802, 15, 5, 0.00, 0.00, 29.59, 10.92, "" }, -- Kingsfall
-    { 22804, 15, 5, 0.00, 0.00, 26.62, 9.40, "" }, -- Maexxna's Fang
-    { 22806, 7, 5, 23.95, 9.10, 23.95, 9.10, "" }, -- Widow's Remorse
-    { 22808, 4, 5, 37.16, 7.43, 37.16, 7.43, "" }, -- The Castigator
-    { 22816, 0, 5, 36.41, 6.68, 0.00, 0.00, "" }, -- Hatchet of Sundered Bone
-    { 23014, 7, 5, 25.35, 10.50, 25.35, 10.50, "" }, -- Iblis, Blade of the Fallen Seraph
-    { 23044, 15, 5, 0.00, 0.00, 24.80, 10.56, "" }, -- Harbinger of Doom
-    { 23054, 7, 5, 40.27, 6.42, 40.27, 6.42, "" }, -- Gressil, Dawn of Ruin
-    { 23221, 4, 5, 37.65, 5.29, 37.65, 5.29, "" }, -- Misplaced Servo Arm
-    { 23242, 13, 5, 0.00, 12.11, 0.00, 12.11, "" }, -- Claw of the Frost Wyrm
-    { 23456, 7, 2, 24.25, 8.05, 24.25, 8.05, "PvP rank 14" }, -- Grand Marshal's Swiftblade
-    { 23467, 7, 2, 24.25, 8.05, 24.25, 8.05, "PvP rank 14" }, -- High Warlord's Quickblade
-    { 23577, 7, 5, 25.05, 12.23, 25.05, 12.23, "Sword skill" }, -- The Hungering Cold
+    { 22802, 15, 5, 0.00, 78.27, 29.59, 78.56, "" }, -- Kingsfall
+    { 22804, 15, 5, 0.00, 69.85, 26.62, 69.85, "" }, -- Maexxna's Fang
+    { 22806, 7, 5, 23.95, 67.60, 23.95, 67.60, "" }, -- Widow's Remorse
+    { 22808, 4, 5, 37.16, 64.31, 37.16, 64.31, "" }, -- The Castigator
+    { 22816, 0, 5, 36.41, 63.24, 0.00, 0.00, "" }, -- Hatchet of Sundered Bone
+    { 23014, 7, 5, 25.35, 69.60, 25.35, 69.60, "" }, -- Iblis, Blade of the Fallen Seraph
+    { 23044, 15, 5, 0.00, 71.60, 24.80, 71.74, "" }, -- Harbinger of Doom
+    { 23054, 7, 5, 40.27, 69.33, 40.27, 69.33, "" }, -- Gressil, Dawn of Ruin
+    { 23221, 4, 5, 37.65, 60.25, 37.65, 60.25, "" }, -- Misplaced Servo Arm
+    { 23242, 13, 5, 0.00, 79.06, 0.00, 79.06, "" }, -- Claw of the Frost Wyrm
+    { 23456, 7, 2, 24.25, 63.02, 24.25, 63.02, "PvP rank 14" }, -- Grand Marshal's Swiftblade
+    { 23467, 7, 2, 24.25, 63.02, 24.25, 63.02, "PvP rank 14" }, -- High Warlord's Quickblade
+    { 23577, 7, 5, 25.05, 78.54, 25.05, 78.54, "Sword skill" }, -- The Hungering Cold
 }
 -- END ONE-HANDERS
 -- Hunter weapons: item, weapon type, first stage, score, note and hands, best first.
@@ -1144,11 +1222,11 @@ local ONE_HANDED = { INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true, INVTY
 local MELEE_WEAPONS = { [TWO_HAND] = true, INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true,
     INVTYPE_WEAPONOFFHAND = true }
 -- shares: the part of the stage's best score each stamp needs (BiS, Great, Good, Okay). One-handers have shares
--- per hand: main hand weapons within 1% of the best are BiS too, and the off hand's BiS band is wider, since fast
--- weapons sit close together (The Hungering Cold, Claw of the Frost Wyrm and Iblis at Naxxramas).
+-- per hand: main hand weapons within 1% of the best are BiS too. Off hand scores are mostly damage per second, so
+-- they sit closer together and the off hand's bands are narrower.
 local WEAPON_LISTS = {
     twoHand = { entries = TWO_HANDERS, shares = { 1, 0.73, 0.58, 0.45 }, locations = { [TWO_HAND] = true } },
-    oneHand = { entries = ONE_HANDERS, hands = { main = { 0.99, 0.85, 0.78, 0.70 }, off = { 0.85, 0.72, 0.60, 0.50 } },
+    oneHand = { entries = ONE_HANDERS, hands = { main = { 0.99, 0.85, 0.78, 0.70 }, off = { 0.95, 0.88, 0.80, 0.72 } },
         locations = ONE_HANDED },
     hunter = { entries = HUNTER_WEAPONS, shares = { 1, 0.70, 0.55, 0.40 }, locations = MELEE_WEAPONS },
 }
@@ -1158,10 +1236,92 @@ local WEAPON_LIST_SPECS = { ["warrior-arms"] = "twoHand", ["paladin-retribution"
 -- Where each class's main hand score sits in a one-hander entry (its off hand score follows).
 local HAND_COLUMNS = { WARRIOR = 4, ROGUE = 6 }
 local HANDS = { "main", "off" }
--- Hand-picked places (Satyam, 1.3.1): the weapon holds that place in that hand's list for that guide, as BiS, whatever
--- the scores say. Backstab Rogues: Death's Sting is the best off hand (above Harbinger of Doom) and the second best
--- main hand, so By Class & Spec lists it under both.
-local HAND_PICKS = { ["rogue-backstab"] = { [21126] = { off = 1, main = 2 } } }
+
+-- Hand-picked weapons (1.4.0): they lead their list in this order, whatever the scores say. BiS picks are
+-- the only BiS in their list once one of them can be had at the stage; everything else stops at Great. Great picks
+-- are at least Great and come first among the Great ones. A pick only counts from the stage it can be had in.
+local GREATSWORDS = { 18830, 18831, 18867, 18868, 18869, 18871, 18876, 18877 } -- rank 14 two-handers
+local TWO_HAND_PICKS = {
+    BiS = { 22798 }, -- Might of Menethil
+    -- Dark Edge of Insanity, the rank 14 two-handers, Severance, Corrupted Ashbringer.
+    Great = { 21134, GREATSWORDS, 22815, 22691 },
+}
+-- One-handers, per guide and hand. Gressil, Kingsfall; Iblis, The Hungering Cold, Thunderfury, Kingsfall (Warriors)
+-- and Death's Sting (Warriors and Backstab). Then Ancient Qiraji Ripper, Chromatically Tempered Sword, Misplaced Servo Arm,
+-- Hatchet of Sundered Bone and Empyrean Demolisher; Claw of the Frost Wyrm, Widow's Remorse and Blessed Qiraji Pugio.
+local HAND_PICKS = {
+    ["warrior-dps"] = {
+        main = { BiS = { 23054 }, Great = { 21650, 19352, 23221, 22816, 17112 } },
+        -- The Hungering Cold is the top off hand for Warriors; daggers are fine (Kingsfall, Death's Sting).
+        off = { BiS = { 23577, 23014, 19019, 22802, 21126 }, Great = { 23242, 22806, 21244 } },
+    },
+    ["rogue-sinister-strike"] = {
+        main = { BiS = { 23054 }, Great = { 21650, 19352, 23221, 17112 } },
+        -- As for Warriors, The Hungering Cold leads the off hand, then Iblis.
+        off = { BiS = { 23577, 23014, 19019 }, Great = { 23242, 22806 } },
+    },
+    -- Death's Sting is the best off hand and the second best main hand; Kingsfall and the Pugio lead the off hand rest.
+    ["rogue-backstab"] = {
+        main = { BiS = { 22802, 21126 } },
+        off = { BiS = { 21126 }, Great = { 22802, 21244 } },
+    },
+}
+local RANK_OF_PICK = { BiS = 1, Great = 2 }
+
+-- { [item] = { place, rank } } for a pick list, the first place 1. A nested list shares one place.
+local pickPlaces = {}
+local function PickPlaces(picks)
+    if not picks then return empty end
+    local places = pickPlaces[picks]
+    if places then return places end
+    places = {}
+    local place = 0
+    for _, tag in ipairs(RANK_TAGS) do
+        for _, entry in ipairs(picks[tag] or empty) do
+            place = place + 1
+            for _, itemID in ipairs(type(entry) == "table" and entry or { entry }) do
+                places[itemID] = { place = place, rank = RANK_OF_PICK[tag] }
+            end
+        end
+    end
+    pickPlaces[picks] = places
+    return places
+end
+
+-- Ranks a list's weapons against the best score among them. picks = { id = item, share = 0-1, note }; returns them
+-- in list order with rank (nil below the last band) and order set. Hand-picked ones come first within their rank.
+local function RankPicks(picks, shares, places)
+    local bisPicked = false
+    for _, pick in ipairs(picks) do
+        pick.pinned = places[pick.id]
+        if pick.pinned and pick.pinned.rank == 1 then bisPicked = true end
+    end
+    for _, pick in ipairs(picks) do
+        local rank
+        for index, share in ipairs(shares) do
+            if pick.share >= share then
+                rank = index
+                break
+            end
+        end
+        if pick.pinned then
+            rank = pick.pinned.rank == 1 and 1 or math.min(rank or 2, 2)
+        end
+        if rank == 1 and bisPicked and not (pick.pinned and pick.pinned.rank == 1) then rank = 2 end
+        pick.rank = rank
+    end
+    table.sort(picks, function(a, b)
+        local rankA, rankB = a.rank or #RANK_TAGS + 1, b.rank or #RANK_TAGS + 1
+        if rankA ~= rankB then return rankA < rankB end
+        local placeA, placeB = a.pinned and a.pinned.place or math.huge, b.pinned and b.pinned.place or math.huge
+        if placeA ~= placeB then return placeA < placeB end
+        if a.share ~= b.share then return a.share > b.share end
+        return a.id < b.id
+    end)
+    for order, pick in ipairs(picks) do pick.order = order end
+    return picks
+end
+
 local weaponRanks = {}
 
 local function WeaponRanks(listKey, stage, classToken)
@@ -1169,29 +1329,37 @@ local function WeaponRanks(listKey, stage, classToken)
     local ranks = weaponRanks[cacheKey]
     if ranks then return ranks end
     ranks = {}
-    local list, index, best, order = WEAPON_LISTS[listKey], STAGE_INDEX[stage], {}, 0
+    local list, index, best, pool = WEAPON_LISTS[listKey], STAGE_INDEX[stage], {}, {}
     for _, entry in ipairs(list.entries) do
         local itemID, subclass, first, score, note, hands = unpack(entry)
         if first <= index and addon.ClassUsesWeapon(subclass, classToken) then
             hands = hands or 2
-            best[hands] = best[hands] or score
-            order = order + 1
-            for rank, share in ipairs(list.shares) do
-                if score >= best[hands] * share then
-                    ranks[itemID] = { rank = rank, order = order, note = note ~= "" and note or nil }
-                    break
-                end
+            best[hands] = math.max(best[hands] or 0, score)
+            pool[#pool + 1] = { id = itemID, score = score, hands = hands, note = note ~= "" and note or nil }
+        end
+    end
+    -- Hunters rank their two-handers and one-handers apart; the hand-picked places are for the two-hander list.
+    local places = listKey == "twoHand" and PickPlaces(TWO_HAND_PICKS) or empty
+    for hands in pairs(best) do
+        local picks = {}
+        for _, pick in ipairs(pool) do
+            if pick.hands == hands then
+                pick.share = best[hands] > 0 and pick.score / best[hands] or 0
+                picks[#picks + 1] = pick
             end
+        end
+        for _, pick in ipairs(RankPicks(picks, list.shares, places)) do
+            if pick.rank then ranks[pick.id] = { rank = pick.rank, order = pick.order, note = pick.note } end
         end
     end
     weaponRanks[cacheKey] = ranks
     return ranks
 end
 
--- One-hander ranks for a spec at a stage: each hand ranks against its own best, then each weapon goes in the hand
--- where it comes closest to that hand's best (the main hand on a tie) and takes its stamp there. A hand-picked
--- weapon goes in its best placed hand, and also names the other one it is picked for. ranks[item] holds the chosen
--- hand, its rank (nil below Okay) and order, the note, each hand's own rank and order, and that other hand (also).
+-- One-hander ranks for a spec at a stage: each hand ranks against its own best, so a weapon can rank in both hands.
+-- It is stamped for the hand where it ranks higher (then the hand-picked one, then the closer share; the main hand
+-- on a tie), and names the other hand it also ranks in. ranks[item] holds the chosen hand, its rank and order, the
+-- note, each hand's own pick (rank, order) and that other hand (also).
 local function HandRanks(list, stage, classToken, guideKey)
     local cacheKey = "hands:" .. stage .. ":" .. guideKey
     local ranks = weaponRanks[cacheKey]
@@ -1201,72 +1369,98 @@ local function HandRanks(list, stage, classToken, guideKey)
     local column, spec = HAND_COLUMNS[classToken], addon.GetGuideSpec(guideKey)
     if not (column and spec) then return ranks end
     local index, pool, best = STAGE_INDEX[stage], {}, { 0, 0 }
-    -- Each hand-picked weapon's place in each hand, by item.
-    local pinned = HAND_PICKS[guideKey] or {}
     for _, entry in ipairs(list.entries) do
         if entry[3] <= index and addon.SpecHoldsWeaponType(spec, entry[2]) then
             pool[#pool + 1] = entry
-            -- A hand-picked weapon doesn't set the bar in a hand where its place is fixed.
-            local places = pinned[entry[1]] or {}
-            if not places.main then best[1] = math.max(best[1], entry[column]) end
-            if not places.off then best[2] = math.max(best[2], entry[column + 1]) end
+            best[1] = math.max(best[1], entry[column])
+            best[2] = math.max(best[2], entry[column + 1])
         end
     end
+    local handPicks = HAND_PICKS[guideKey] or empty
     for hand, handKey in ipairs(HANDS) do
-        local picks, placed = {}, {}
+        local picks, places = {}, PickPlaces(handPicks[handKey])
         for _, entry in ipairs(pool) do
             local score = entry[column + hand - 1]
-            local place = pinned[entry[1]] and pinned[entry[1]][handKey]
-            if place then
-                placed[#placed + 1] = { id = entry[1], share = 1, note = entry[8], place = place }
-            elseif score > 0 then
-                picks[#picks + 1] = { id = entry[1], share = score / best[hand], note = entry[8] }
+            if score > 0 or places[entry[1]] then
+                picks[#picks + 1] = { id = entry[1], share = best[hand] > 0 and score / best[hand] or 0, note = entry[8] }
             end
         end
-        table.sort(picks, function(a, b)
-            if a.share ~= b.share then return a.share > b.share end
-            return a.id < b.id
-        end)
-        table.sort(placed, function(a, b) return a.place < b.place end)
-        for _, pick in ipairs(placed) do table.insert(picks, math.min(pick.place, #picks + 1), pick) end
-        for order, pick in ipairs(picks) do
-            pick.order = order
-            for rank, share in ipairs(list.hands[handKey]) do
-                if pick.place or pick.share >= share then
-                    pick.rank = rank
-                    break
+        for _, pick in ipairs(RankPicks(picks, list.hands[handKey], places)) do
+            if pick.rank then
+                local item = ranks[pick.id]
+                if not item then
+                    item = { note = pick.note ~= "" and pick.note or nil }
+                    ranks[pick.id] = item
                 end
+                item[handKey] = pick
             end
-            local item = ranks[pick.id]
-            if not item then
-                item = { note = pick.note ~= "" and pick.note or nil }
-                ranks[pick.id] = item
-            end
-            item[handKey] = pick
         end
     end
-    for itemID, item in pairs(ranks) do
-        local main, off, places = item.main, item.off, pinned[itemID]
-        if places then
-            item.hand = (places.off or math.huge) < (places.main or math.huge) and "off" or "main"
-            item.also = places[item.hand == "off" and "main" or "off"] and (item.hand == "off" and "main" or "off")
-        else
-            item.hand = off and (not main or off.share > main.share) and "off" or "main"
+    for _, item in pairs(ranks) do
+        local main, off = item.main, item.off
+        local hand = "main"
+        if not main then
+            hand = "off"
+        elseif off then
+            local mainPlace = main.pinned and main.pinned.place or math.huge
+            local offPlace = off.pinned and off.pinned.place or math.huge
+            if off.rank ~= main.rank then
+                hand = off.rank < main.rank and "off" or "main"
+            elseif offPlace ~= mainPlace then
+                hand = offPlace < mainPlace and "off" or "main"
+            elseif off.share > main.share then
+                hand = "off"
+            end
         end
-        item.rank, item.order = item[item.hand].rank, item[item.hand].order
+        item.hand = hand
+        item.also = item[hand == "off" and "main" or "off"] and (hand == "off" and "main" or "off") or nil
+        item.rank, item.order = item[hand].rank, item[hand].order
     end
     return ranks
 end
 
--- The other hand a hand-picked one-hander is also ranked for in the guide (Death's Sting: "main" for Backstab
--- Rogues), or nil.
+-- The other hand a one-hander also ranks in for the guide (Death's Sting: "main" for Backstab Rogues), or nil.
 function addon.GetAlsoHand(itemID, classToken, guideKey)
     local guide = classToken and GuideFor(classToken, guideKey)
     local listKey = guide and WEAPON_LIST_SPECS[guide.key]
     local list = listKey and WEAPON_LISTS[listKey]
-    if not (list and list.hands and HAND_PICKS[guide.key] and HAND_PICKS[guide.key][itemID]) then return nil end
+    if not (list and list.hands) then return nil end
     local item = HandRanks(list, addon.GetBisStage(), classToken, guide.key)[itemID]
     return item and item.also
+end
+
+-- For the upgrade arrow: how a weapon stands in the spec's own weapon list with every weapon available. The hand-set
+-- picks come first, in their order, then the list's own score for that hand. nil when the spec has no such list
+-- (Hunters rank melee weapons on stats alone) or the list doesn't know the weapon. Values compare within one spec
+-- and hand only.
+local PINNED_VALUE = 1000000
+local entryIndex = {}
+function addon.GetWeaponListValue(itemID, classToken, guideKey, hand)
+    local guide = classToken and GuideFor(classToken, guideKey, "naxx")
+    local listKey = guide and WEAPON_LIST_SPECS[guide.key]
+    if listKey ~= "twoHand" and listKey ~= "oneHand" then return nil end
+    local list = WEAPON_LISTS[listKey]
+    if not list.locations[addon.GetInventoryInfo(itemID).equipLoc] then return nil end
+    local index = entryIndex[listKey]
+    if not index then
+        index = {}
+        for _, entry in ipairs(list.entries) do index[entry[1]] = entry end
+        entryIndex[listKey] = index
+    end
+    local entry = index[itemID]
+    if not entry then return nil end
+    if list.hands then
+        local column = HAND_COLUMNS[classToken]
+        if not column then return nil end
+        local handKey = hand == "off" and "off" or "main"
+        local place = PickPlaces((HAND_PICKS[guide.key] or empty)[handKey])[itemID]
+        if place then return PINNED_VALUE - place.place end
+        return entry[column + (handKey == "off" and 1 or 0)]
+    end
+    if not addon.ClassUsesWeapon(entry[2], classToken) then return nil end
+    local place = PickPlaces(TWO_HAND_PICKS)[itemID]
+    if place then return PINNED_VALUE - place.place end
+    return entry[4]
 end
 
 -- How notes and tooltips name the hand a one-hander is ranked for: "BiS off hand".
@@ -1287,10 +1481,12 @@ end
 
 -- Returns the badge, the note, the rank (1 best), the guide order and, for one-handers ranked per hand, the hand
 -- ("main" or "off"), or nothing when the guide skips the item. hand asks for the rank in that hand instead of the
--- hand the item is ranked for.
-function addon.GetCuratedPveTag(itemID, classToken, guideKey, hand)
+-- hand the item is ranked for. stage asks for another stage than the one picked (the upgrade arrow uses "naxx",
+-- where every item can be had).
+function addon.GetCuratedPveTag(itemID, classToken, guideKey, hand, stage)
     if not classToken then return end
-    local guide = GuideFor(classToken, guideKey)
+    stage = stage or addon.GetBisStage()
+    local guide = GuideFor(classToken, guideKey, stage)
     local listKey = guide and WEAPON_LIST_SPECS[guide.key]
     local list = listKey and WEAPON_LISTS[listKey]
     local inventory = addon.GetInventoryInfo(itemID)
@@ -1298,20 +1494,28 @@ function addon.GetCuratedPveTag(itemID, classToken, guideKey, hand)
         -- The list knows each weapon's type, but the client has the last word (a dagger never ranks for swords).
         if not addon.FitsSpecWeapons(inventory, addon.GetGuideSpec(guide.key)) then return end
         if list.hands then
-            local item = HandRanks(list, addon.GetBisStage(), classToken, guide.key)[itemID]
+            local item = HandRanks(list, stage, classToken, guide.key)[itemID]
             hand = hand or (item and item.hand)
             local pick = item and item[hand]
             if pick and pick.rank then return RANK_TAGS[pick.rank], item.note, pick.rank, pick.order, hand end
             return
         end
-        local pick = WeaponRanks(listKey, addon.GetBisStage(), classToken)[itemID]
+        local pick = WeaponRanks(listKey, stage, classToken)[itemID]
         if pick then return RANK_TAGS[pick.rank], pick.note, pick.rank, pick.order end
         return
     end
     local pick = guide and guide.items[itemID]
     -- A weapon the spec doesn't hold (a one-hander for Arms, a sword for a Backstab Rogue) isn't its pick.
     if pick and not addon.FitsSpecWeapons(inventory, addon.GetGuideSpec(guide.key)) then return end
-    if pick then return RANK_TAGS[pick.rank], pick.note, pick.rank, pick.order end
+    if pick then
+        local rank = pick.rank
+        -- Once a spec's picked trinkets can be had, other trinkets rank lower (Good at best for physical damage
+        -- dealers, Great for healers).
+        if guide.capTrinkets and not pick.pinned and inventory.equipLoc == "INVTYPE_TRINKET" then
+            rank = math.max(rank, guide.capTrinkets)
+        end
+        return RANK_TAGS[rank], pick.note, rank, pick.order
+    end
 end
 
 -- PvP picks --------------------------------------------------------------------------------------

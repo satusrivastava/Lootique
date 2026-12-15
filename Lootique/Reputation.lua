@@ -13,10 +13,10 @@ local BULLET = "\226\128\162 "
 local STANDINGS = { "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }
 local STANDING_INDEX = {}
 for index, name in ipairs(STANDINGS) do STANDING_INDEX[name] = index end
--- Standing names in the game's own bar colours, darkened to read on parchment.
+-- Standing names, Hated to Exalted, in the game's own bar colours, toned to read on the theme's rows.
 local STANDING_COLORS = {
-    { 0.70, 0.13, 0.10 }, { 0.70, 0.13, 0.10 }, { 0.75, 0.30, 0.05 }, { 0.55, 0.45, 0.00 },
-    { 0.15, 0.50, 0.12 }, { 0.15, 0.50, 0.12 }, { 0.15, 0.50, 0.12 }, { 0.15, 0.50, 0.12 },
+    colors.standingRed, colors.standingRed, colors.standingOrange, colors.standingYellow,
+    colors.standingGreen, colors.standingGreen, colors.standingGreen, colors.standingGreen,
 }
 local REFRESH_DELAY = 1
 

@@ -20,6 +20,8 @@ local EQUIPPED_SLOTS = {
 }
 
 addon.wishListViews = VIEWS
+-- The equipment slot numbers of each slot, for "Wearing:" and the upgrade arrow (Upgrades.lua).
+addon.equippedSlots = EQUIPPED_SLOTS
 
 function addon.GetListView()
     local view = addon.GetPreferences().listView
@@ -135,46 +137,6 @@ local function EquippedText(slotKey)
     end
     if #names == 0 then return "Nothing equipped" end
     return "Wearing: " .. table.concat(names, ", ")
-end
-
--- Upgrade hint ------------------------------------------------------------------------------------
--- An item is an upgrade when your own spec's guide ranks it above what you wear in its slot (or the slot is
--- empty). Items the guide doesn't rank never count, so there's no guessing from stats.
--- hand: the rank in that hand, for specs that rank one-handers per hand (Fury Warriors and Rogues).
-local function GuideScore(itemID, classToken, role, hand)
-    local _, _, rank, order = addon.GetCuratedPveTag(itemID, classToken, role, hand)
-    if not rank then return -1 end
-    return (5 - rank) * 1000 - (order or 0)
-end
-
-local HAND_OF_SLOT = { mainhand = "main", offhand = "off" }
-
--- Returns the equipped item it beats (0 for an empty slot), or nil when it isn't an upgrade. Weapons compare hand by
--- hand: a fast off hand pick beats what you hold in your off hand, not your main hand weapon.
-function addon.GetUpgradeOver(itemID)
-    if not GetInventoryItemID then return nil end
-    local inventory = addon.GetInventoryInfo(itemID)
-    if not inventory.slots or not inventory.usable then return nil end
-    local _, classToken = UnitClass("player")
-    local role = addon.GetPreferences().pveRole
-    local lowestScore, beatenID
-    for index, slotKey in ipairs(inventory.slots) do
-        -- A one-hand weapon counts for the off hand only for classes that can dual wield.
-        if index == 1 or inventory.dualWield then
-            local hand = HAND_OF_SLOT[slotKey]
-            local score = GuideScore(itemID, classToken, role, hand)
-            for _, slotID in ipairs(EQUIPPED_SLOTS[slotKey] or {}) do
-                local ok, equipped = pcall(GetInventoryItemID, "player", slotID)
-                equipped = ok and equipped or nil
-                if equipped == itemID then return nil end
-                local equippedScore = equipped and GuideScore(equipped, classToken, role, hand) or -2
-                if score >= 0 and score > equippedScore and (not lowestScore or equippedScore < lowestScore) then
-                    lowestScore, beatenID = equippedScore, equipped or 0
-                end
-            end
-        end
-    end
-    return beatenID
 end
 
 local function GroupBySlot(items, collapsed, showEquipped)
