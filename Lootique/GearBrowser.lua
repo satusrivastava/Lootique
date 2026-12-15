@@ -197,33 +197,66 @@ function addon.IsGearToken(itemID)
     return rewards.isGear
 end
 
--- Within a boss (or a whole list), gear comes first and everything else (recipes, quest items, reagents)
--- follows under a small "Other drops" heading, keeping each part's own order. Appends to out.
-function addon.AppendGearThenOther(out, items)
-    local others = {}
+-- Within a boss (or a whole list), gear comes first and everything else (quest items, reagents) follows under a
+-- small "Other drops" heading, keeping each part's own order. Recipes the crafting codex knows come last under
+-- "Recipes", as codex rows (recipe, what it makes, materials) with their own captions. recipeMode is "drops" on a
+-- page whose boss or source is already named above, "list" where each row needs its own Source. Appends to out.
+local function IsGearRow(item)
+    return addon.GetInventoryInfo(item.id).slots ~= nil or addon.IsGearToken(item.id)
+end
+
+-- Gear, other drops and (when codex is given) recipes, each in the list's own order.
+local function SplitDrops(items, codex)
+    local gear, others, recipes = {}, {}, {}
     for _, item in ipairs(items) do
-        if addon.GetInventoryInfo(item.id).slots or addon.IsGearToken(item.id) then
-            out[#out + 1] = item
+        if IsGearRow(item) then
+            gear[#gear + 1] = item
+        elseif codex and codex.CraftForRecipe(item.id) then
+            recipes[#recipes + 1] = item
         else
             others[#others + 1] = item
         end
     end
-    if #others == 0 then return out end
-    if #others < #items then
+    return gear, others, recipes
+end
+
+-- "Other drops" gets its heading unless everything listed is other drops.
+local function AppendGearAndOther(out, gear, others, total)
+    for _, item in ipairs(gear) do out[#out + 1] = item end
+    if #others == 0 then return end
+    if #others < total then
         out[#out + 1] = { isHeader = true, isSubHeader = true, title = "Other drops", count = #others }
     end
     for _, item in ipairs(others) do out[#out + 1] = item end
+end
+
+local function AppendRecipes(out, recipes, recipeMode)
+    if #recipes == 0 then return end
+    out[#out + 1] = { isHeader = true, isSubHeader = true, title = "Recipes",
+        countText = #recipes == 1 and "1 recipe" or (#recipes .. " recipes") }
+    -- The recipes are a table of their own, with their own column names.
+    out[#out + 1] = { isCraftCaptions = true, mode = recipeMode, extent = 22 }
+    for _, item in ipairs(recipes) do addon.codex.AppendRecipe(out, item, recipeMode) end
+end
+
+function addon.AppendGearThenOther(out, items, recipeMode)
+    local gear, others, recipes = SplitDrops(items, recipeMode and addon.codex)
+    AppendGearAndOther(out, gear, others, #items)
+    AppendRecipes(out, recipes, recipeMode)
     return out
 end
 
 -- A boss whose loot depends on something (which of the Bug Trio dies last, which Twin Emperor, which chest
 -- in the vault) lists each part under its own small heading, in the loot data's order, after the boss's own
--- drops. Within a part, gear still comes first. See addon.GetDropGroup (Catalog.lua).
+-- drops. Within a part, gear still comes first. Recipes from every part come last. See addon.GetDropGroup.
 function addon.AppendBossItems(out, items)
-    local parts, order, plain = {}, {}, {}
+    local codex = addon.codex
+    local parts, order, plain, recipes = {}, {}, {}, {}
     for _, item in ipairs(items) do
         local group = addon.GetDropGroup(item)
-        if group then
+        if codex and codex.CraftForRecipe(item.id) then
+            recipes[#recipes + 1] = item
+        elseif group then
             if not parts[group] then
                 parts[group] = {}
                 order[#order + 1] = group
@@ -233,23 +266,69 @@ function addon.AppendBossItems(out, items)
             plain[#plain + 1] = item
         end
     end
-    if #order == 0 then return addon.AppendGearThenOther(out, items) end
-    addon.AppendGearThenOther(out, plain)
+    local gear, others = SplitDrops(plain)
+    AppendGearAndOther(out, gear, others, #plain + (#order == 0 and #recipes or 0))
     table.sort(order, function(a, b) return a.order < b.order end)
     for _, group in ipairs(order) do
         local part = parts[group]
         out[#out + 1] = { isHeader = true, isSubHeader = true, title = group.heading, count = #part }
-        local others = {}
-        for _, item in ipairs(part) do
-            if addon.GetInventoryInfo(item.id).slots or addon.IsGearToken(item.id) then
-                out[#out + 1] = item
-            else
-                others[#others + 1] = item
-            end
-        end
-        for _, item in ipairs(others) do out[#out + 1] = item end
+        local partGear, partOthers = SplitDrops(part)
+        for _, item in ipairs(partGear) do out[#out + 1] = item end
+        for _, item in ipairs(partOthers) do out[#out + 1] = item end
     end
+    AppendRecipes(out, recipes, "drops")
     return out
+end
+
+-- Instances with two halves list their bosses by side in the boss panel and in the boss list. Bosses are named
+-- (a data rebuild may renumber sources); anything not named (trash, plans) is on both sides.
+local instanceSides = {
+    Stratholme = {
+        sides = { { key = "live", name = "Live side" }, { key = "undead", name = "Undead side" },
+            { key = "both", name = "Both sides" } },
+        live = { "Skul", "Stratholme Courier", "Hearthsinger Forresten", "The Unforgiven", "Postmaster Malown",
+            "Timmy the Cruel", "Malor the Zealous", "Crimson Hammersmith", "Cannon Master Willey", "Archivist Galford",
+            "Balnazzar", "Sothos and Jarien's Heirlooms - Tier 0.5 Sets" },
+        undead = { "Magistrate Barthilas", "Stonespine", "Baroness Anastari", "Black Guard Swordsmith", "Nerub'enkan",
+            "Maleki the Pallid", "Ramstein the Gorger", "Baron Rivendare", "Atiesh", "Balzaphon" },
+    },
+}
+
+local function SideLayout(collectionKey)
+    local layout = collectionKey and instanceSides[collectionKey]
+    if layout and not layout.byName then
+        layout.byName, layout.byKey = {}, {}
+        for _, side in ipairs(layout.sides) do
+            layout.byKey[side.key] = side
+            for _, name in ipairs(layout[side.key] or {}) do layout.byName[name] = side.key end
+        end
+    end
+    return layout
+end
+
+-- An instance's sources grouped by side, in side order ({ { key, name, sources }, ... }), or nil for an instance
+-- without sides. Sources keep their own order within a side.
+function addon.GetSourceSides(collectionKey, sources)
+    local layout = SideLayout(collectionKey)
+    if not layout then return nil end
+    local groups, byKey = {}, {}
+    for _, side in ipairs(layout.sides) do
+        byKey[side.key] = { key = side.key, name = side.name, sources = {} }
+    end
+    for _, source in ipairs(sources or {}) do
+        table.insert(byKey[layout.byName[source.name] or "both"].sources, source)
+    end
+    for _, side in ipairs(layout.sides) do
+        if #byKey[side.key].sources > 0 then groups[#groups + 1] = byKey[side.key] end
+    end
+    return groups
+end
+
+-- "Live side" for a Stratholme boss, nil elsewhere.
+function addon.GetSourceSideName(collectionKey, sourceName)
+    local layout = SideLayout(collectionKey)
+    if not layout then return nil end
+    return layout.byKey[layout.byName[sourceName] or "both"].name
 end
 
 function addon.ClearGearIndex()

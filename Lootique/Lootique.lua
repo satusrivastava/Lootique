@@ -61,9 +61,8 @@ local WEAPON_SLOTS = { mainhand = true, offhand = true, ranged = true }
 local PICK_OPTIONS = { 5, 8, 12, 20 }
 local DEFAULT_PICKS = 8
 local SEPARATOR = " \194\183 "
-local listProgressOptions = {
-    { key = "all", label = "All" }, { key = "needed", label = "Needed" }, { key = "acquired", label = "Acquired" },
-}
+-- The crafting codex view (Codex.lua): Crafting pages of professions show recipes instead of items.
+local codexView = {}
 -- Window size and scale (see FitWindow). The scale in Settings is relative to LAYOUT.BASE_SCALE, from MIN_SCALE to
 -- MAX_SCALE. The window still shrinks to fit a small screen.
 local windowFit = { MIN_SCALE = 0.5, MAX_SCALE = 1.5, MIN_TEXT = 0.8, MAX_TEXT = 1.2 }
@@ -89,6 +88,27 @@ end
 -- By Class & Spec, the one recommended gear view.
 local function IsSpecView()
     return not showingList and not IsGlobalSearch() and browsingSpec
+end
+
+-- A Crafting page (Codex.lua), or nil for any other view.
+function codexView.Page()
+    return not showingList and not browsingSpec and not allInstances and activeCategory ~= nil
+        and activeCategory.name == "Crafting" and activeCollection ~= nil and not IsGlobalSearch() and activeCollection.key
+end
+
+-- A gathering page (Mining, Herbalism, Skinning) lists its finds with notes on where in the world they are.
+-- Mining's smelting recipes (its Bars section) are a crafting page.
+function codexView.Gathering()
+    local key = codexView.Page()
+    return key and addon.codex.IsGathering(key) and (activeSource == nil or addon.codex.IsGatherSection(activeSource))
+        or false
+end
+
+-- A profession's page on the Crafting tab shows the crafting codex: recipes, what they make, materials, notes
+-- and where to learn them. Fishing stays an item list.
+function codexView.Active()
+    local key = codexView.Page()
+    return key and addon.codex.IsProfession(key) and not codexView.Gathering() or false
 end
 
 local function DefaultSortKey()
@@ -848,9 +868,11 @@ local function QueueItemLoading()
     local qualityFilter = addon.HasQualityFilter(filters.shared)
     if not NeedsItemMetadata(sort, search, searchID, needsStats, qualityFilter) then return end
 
+    -- The codex lists every crafted item and recipe of a profession, whoever can use them; so do gathering pages.
+    local everything = codexView.Active() or codexView.Gathering()
     for _, item in ipairs(CurrentItems()) do
         if (not searchID or item.id == searchID) and not queuedItems[item.id] and not requested[item.id]
-            and FilterCandidate(item, filters, false)
+            and (everything or FilterCandidate(item, filters, false))
             and not ReadItemDetails(item.id) then
             queuedItems[item.id] = true
             requestQueue[#requestQueue + 1] = item.id
@@ -969,6 +991,12 @@ local function ReleaseIndexes()
     addon.ClearCatalogCache()
     addon.ClearGearIndex()
     addon.ClearBrowserFilterCache()
+    -- Rows keep what they last showed (a profession's parsed crafts) until they're used again: let that go too.
+    if window then
+        window.scroll:ForEachFrame(addon.codex.HideRow)
+        window.scroll:SetDataProvider(CreateDataProvider({}))
+    end
+    addon.codex.Release()
 end
 
 -- A closed window gives its indexes back after a few minutes. Opening it again cancels this.
@@ -1001,6 +1029,16 @@ local function LayoutFilterRow()
         window.stageToggle:ClearAllPoints()
         window.stageToggle:SetPoint("TOPLEFT", x, filterY)
         x = x + window.stageToggle:GetWidth() + 10
+    end
+    -- Crafting and gathering pages have filters of their own; recipes are for whoever you craft for, so no View as.
+    local codexMode = codexView.Active() and "codex" or codexView.Gathering() and "gather" or nil
+    window.codexFilters:Layout(codexMode, x, filterY, LAYOUT.MARGIN)
+    if codexMode then
+        window.viewAs:Hide()
+        window.viewAsLabel:Hide()
+        window.filterBar:Layout(nil, x, filterY, LAYOUT.MARGIN)
+        window.slotStrip:Update(false)
+        return
     end
     -- The Browse tabs and search: View as comes first, so it's easy to see whose rules Browse follows.
     local showViewAs = not showingList and not IsSpecView()
@@ -1074,6 +1112,7 @@ local SwitchList
 -- The right-hand panel lists the bosses or sources of the open dungeon, raid or catalog.
 local function ShowsSourcePanel()
     return not showingList and not IsGlobalSearch() and not IsSpecView() and activeCollection ~= nil and not allInstances
+        and not codexView.Active() and not codexView.Gathering()
 end
 
 -- With no boss or source picked, the results are grouped under a header for each one.
@@ -1752,6 +1791,11 @@ local function BuildRow(row)
     row:EnableMouse(true)
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row:SetScript("OnClick", function(self, button)
+        -- A codex row opens its details, and closes them again.
+        if self.codexElement then
+            if button ~= "RightButton" then addon.codex.Toggle(self.codexElement) end
+            return
+        end
         if self.header then
             -- Group headers on the Wish list fold their group away, and open it again.
             if self.header.groupKey and button ~= "RightButton" then
@@ -1829,8 +1873,71 @@ local function SetActionState(action, state)
     if action.plus then theme.SetTextColor(action.plus, state == "blocked" and colors.secondary or colors.accent) end
 end
 
+-- The + on a codex row saves the crafted item (or, for an enchant, its formula) like any item row's +.
+function codexView.SaveState(entry)
+    local custom = ActiveCustomList()
+    local listName = custom and custom.name or CharacterListName()
+    if DestinationItems()[entry.id] then return "saved", listName end
+    return CanSaveItem(entry) and "add" or "blocked", listName
+end
+
+function codexView.ToggleSave(entry)
+    local destination = DestinationItems()
+    if destination[entry.id] then
+        destination[entry.id] = nil
+    else
+        SaveEntry(entry)
+    end
+    HideTooltip()
+    Refresh(true)
+end
+
+-- A recipe row in a list of many places names where its recipe item drops, as item rows do.
+function codexView.ItemSource(entry)
+    local dropGroup = addon.GetDropGroup(entry)
+    local label = dropGroup and dropGroup.sourceText
+        or ((entry.source or "") .. (entry.questReward and " (quest)" or (entry.referenceOnly and " (listed)" or "")))
+    local more = entry.sources and #entry.sources > 1 and ("  +" .. (#entry.sources - 1)) or ""
+    return label .. more, CollectionName(entry)
+end
+
+-- A codex row (a craft, its details, column names over crafts, or a gathering find): the row keeps its paper and
+-- stripes, Codex.lua draws the rest.
+function codexView.InitRow(row, element)
+    if row.item then HideRowTooltip(row) end
+    row.item, row.header = nil, nil
+    row:SetAlpha(1)
+    row:SetHeight(element.extent or LAYOUT.ROW_HEIGHT)
+    if row.headerToggle then row.headerToggle:Hide() end
+    row.headerTitle:Hide()
+    row.headerSubtitle:Hide()
+    row.headerCount:Hide()
+    row.headerRule:Hide()
+    row.headerBand:Hide()
+    row.content:Hide()
+    row.base:Show()
+    row.paper:Show()
+    row.divider:SetShown(not element.isCraftCaptions)
+    row.stripe:SetShown(stripes[element] == true)
+    addon.codex.InitRow(row, element)
+end
+
+-- Item data arrived or the window was resized: redraw a row in place, codex or item.
+function codexView.UpdateRow(row)
+    if row.codexElement then
+        addon.codex.UpdateRow(row)
+    else
+        UpdateRowItem(row)
+    end
+end
+
 local function InitRow(row, element)
     if not row.built then BuildRow(row) end
+    if element.isCraft or element.isCraftDetail or element.isCraftCaptions or element.isGather then
+        codexView.InitRow(row, element)
+        return
+    end
+    if row.codexElement then addon.codex.HideRow(row) end
     if element.isHeader then
         if row.item then HideRowTooltip(row) end
         row.item = nil
@@ -1972,10 +2079,21 @@ local function GroupBySource(items)
         table.insert(bySource[index], item)
     end
     local grouped = {}
-    for _, source in ipairs(browseSources) do
+    -- Stratholme goes side by side (Live, then Undead, then both), as its boss panel does.
+    local sources = browseSources
+    local sides = addon.GetSourceSides(activeCollection.key, browseSources)
+    if sides then
+        sources = {}
+        for _, side in ipairs(sides) do
+            for _, source in ipairs(side.sources) do sources[#sources + 1] = source end
+        end
+    end
+    for _, source in ipairs(sources) do
         local group = bySource[source.index]
         if group then
-            grouped[#grouped + 1] = { isHeader = true, title = source.name, subtitle = activeCollection.name, count = #group }
+            local side = addon.GetSourceSideName(activeCollection.key, source.name)
+            grouped[#grouped + 1] = { isHeader = true, title = source.name, count = #group,
+                subtitle = activeCollection.name .. (side and (SEPARATOR .. side) or "") }
             addon.AppendBossItems(grouped, group)
             bySource[source.index] = nil
         end
@@ -2150,8 +2268,129 @@ end
 
 -- Refresh ---------------------------------------------------------------------------------------
 
+-- The codex view's list: Codex.lua builds the rows; the status line counts recipes.
+function codexView.Refresh(retainScroll)
+    local codex = addon.codex
+    -- A list entry saved before 1.3.0 names an old section: open the one the item is in now.
+    local section = focusedItem and codex.SectionOf(activeCollection.key, focusedItem)
+    if section and activeSource and section ~= activeSource then
+        activeSource = section
+        UpdateSidebar(true)
+    end
+    local search = SearchText()
+    local elements, count, focusElement = codex.BuildElements({
+        profession = activeCollection.key, section = activeSource, search = search, entries = browseItems,
+        destination = DestinationItems(), hideSaved = hideSaved, focusedItem = focusedItem,
+    })
+    local stripe = false
+    for _, element in ipairs(elements) do
+        if element.isHeader then
+            stripe = false
+        elseif not element.isCraftDetail and not element.isCraftCaptions then
+            stripes[element] = stripe or nil
+            stripe = not stripe
+        end
+    end
+    window.scroll:SetDataProvider(CreateDataProvider(elements), retainScroll)
+    -- An item opened from a wish list is scrolled to once.
+    if focusElement and codexView.scrolledTo ~= focusedItem and window.scroll.ScrollToElementData then
+        pcall(window.scroll.ScrollToElementData, window.scroll, focusElement, ScrollBoxConstants
+            and ScrollBoxConstants.AlignCenter, true)
+    end
+    codexView.scrolledTo = focusedItem
+    window.codexHeader:UpdateArrows()
+    window.emptyList:Hide()
+    local message = (count == 1 and "1 recipe" or (count .. " recipes")) .. SEPARATOR .. activeCollection.name
+    if activeSource then message = message .. SEPARATOR .. (codex.SectionName(activeSource) or "") end
+    if count == 0 then
+        if codex.HasFilters("codex") then
+            message = "No recipes match these filters."
+        elseif search ~= "" then
+            message = "No recipes match your search."
+        elseif hideSaved then
+            message = "No unsaved recipes in this view."
+        else
+            message = "No recipes here."
+        end
+    end
+    window.status:SetText(message)
+end
+
+-- A gathering page's list: every find with notes on where it is; the status line counts them.
+function codexView.RefreshGather(retainScroll)
+    local codex = addon.codex
+    local key = activeCollection.key
+    -- A list entry saved before 1.3.0 names an old section: open the one the item is in now.
+    local section = focusedItem and codex.GatherSectionOf(key, focusedItem)
+    if section and activeSource and section ~= activeSource then
+        activeSource = section
+        UpdateSidebar(true)
+    end
+    local search = SearchText()
+    local elements, count, focusElement = codex.BuildGatherElements({
+        profession = key, section = activeSource, search = search, entries = browseItems,
+        destination = DestinationItems(), hideSaved = hideSaved, focusedItem = focusedItem,
+    })
+    local stripe = false
+    for _, element in ipairs(elements) do
+        if element.isHeader then
+            stripe = false
+        else
+            stripes[element] = stripe or nil
+            stripe = not stripe
+        end
+    end
+    window.scroll:SetDataProvider(CreateDataProvider(elements), retainScroll)
+    if focusElement and codexView.scrolledTo ~= focusedItem and window.scroll.ScrollToElementData then
+        pcall(window.scroll.ScrollToElementData, window.scroll, focusElement, ScrollBoxConstants
+            and ScrollBoxConstants.AlignCenter, true)
+    end
+    codexView.scrolledTo = focusedItem
+    window.emptyList:Hide()
+    local message = codex.GatherNoun(key, count) .. SEPARATOR .. activeCollection.name
+    if activeSource then message = message .. SEPARATOR .. (codex.GatherSectionName(key, activeSource) or "") end
+    if count == 0 then
+        if codex.HasFilters("gather") then
+            message = "Nothing here matches these filters."
+        elseif search ~= "" then
+            message = "Nothing here matches your search."
+        elseif hideSaved then
+            message = "Everything here is saved."
+        else
+            message = "Nothing here."
+        end
+    end
+    window.status:SetText(message)
+end
+
+-- Which column header the results show: "crafting" on crafting pages and for a search that finds only crafts,
+-- "gather" on gathering pages, nil for the item header.
+function codexView.HeaderMode()
+    if codexView.Active() or (IsGlobalSearch() and codexView.craftsOnly) then return "crafting" end
+    if codexView.Gathering() then return "gather" end
+end
+
+-- Shows the header the results need, if it isn't showing already.
+function codexView.CheckHeader()
+    local mode = codexView.HeaderMode()
+    if window.codexHeader.mode == mode and window.columnHeader:IsShown() == (mode == nil) then return end
+    local width = window:GetWidth() - (window.resultsInset or 0)
+    window.codexHeader:Layout(width, mode)
+    window.columnHeader:SetShown(mode == nil)
+end
+
 Refresh = function(retainScroll)
     UpdateListTab()
+    if codexView.Active() then
+        codexView.Refresh(retainScroll)
+        codexView.CheckHeader()
+        return
+    end
+    if codexView.Gathering() then
+        codexView.RefreshGather(retainScroll)
+        codexView.CheckHeader()
+        return
+    end
     tokenView.children = {}
     tokenView.parentOf = setmetatable({}, { __mode = "k" })
     tokenView.info = setmetatable({}, { __mode = "k" })
@@ -2282,11 +2521,19 @@ Refresh = function(retainScroll)
             acquiredHidden = listFilters.progress == "needed" })
     elseif IsGroupedCollection() then
         elements = GroupBySource(items)
+    elseif IsGlobalSearch() and not gearView then
+        -- Crafted items and recipes become crafting rows under their own heading, after the items.
+        local crafts
+        elements, crafts, itemCount = addon.codex.AppendSearchResults({}, items, entries, search)
+        codexView.craftCount = crafts
+        codexView.craftsOnly = crafts > 0 and itemCount == 0
     elseif ShowsSourcePanel() and activeSource and #items > 0 then
         -- A single boss keeps its name above the drops, so the right-hand panel needn't be checked.
         for _, source in ipairs(browseSources) do
             if source.index == activeSource then
-                elements = { { isHeader = true, title = source.name, subtitle = activeCollection.name, count = #items } }
+                local side = addon.GetSourceSideName(activeCollection.key, source.name)
+                elements = { { isHeader = true, title = source.name, count = #items,
+                    subtitle = activeCollection.name .. (side and (SEPARATOR .. side) or "") } }
                 addon.AppendBossItems(elements, items)
                 break
             end
@@ -2302,14 +2549,14 @@ Refresh = function(retainScroll)
     end
     -- Catalog lists that aren't grouped by boss still keep gear and other drops apart.
     if elements == items and not showingList and not IsSpecView() and not IsGlobalSearch() then
-        elements = addon.AppendGearThenOther({}, items)
+        elements = addon.AppendGearThenOther({}, items, ShowsSourcePanel() and "drops" or "list")
     end
     if not showingList and not gearView then elements = tokenView.Expand(elements) end
     local stripe = false
     for _, element in ipairs(elements) do
         if element.isHeader then
             stripe = false
-        else
+        elseif not element.isCraftDetail and not element.isCraftCaptions then
             stripes[element] = stripe or nil
             stripe = not stripe
         end
@@ -2334,6 +2581,12 @@ Refresh = function(retainScroll)
     local readIndex = ActiveIndex()
     local progress = readIndex and select(2, readIndex())
     local message = itemCount == 1 and "1 item" or (itemCount .. " items")
+    -- Search everywhere also counts its crafts.
+    local crafts = IsGlobalSearch() and codexView.craftCount or 0
+    if crafts > 0 then
+        local craftText = crafts == 1 and "1 craft" or (crafts .. " crafts")
+        message = itemCount > 0 and (message .. SEPARATOR .. craftText) or craftText
+    end
     -- An empty list of your own gets a button to By Class & Spec.
     window.emptyList:SetShown(showingList and #entries == 0 and not viewedCharacter and not customListID)
     if showingList then
@@ -2360,7 +2613,7 @@ Refresh = function(retainScroll)
         message = message .. SEPARATOR .. "Loading item data (" .. waiting .. ")"
     elseif statsRemaining then
         message = message .. SEPARATOR .. "Checking gear stats"
-    elseif itemCount == 0 and not showingList then
+    elseif itemCount == 0 and crafts == 0 and not showingList then
         if addon.HasBrowserFilters(filters.shared) then
             message = "No items match these filters."
         elseif search ~= "" then
@@ -2379,6 +2632,7 @@ Refresh = function(retainScroll)
         message = message .. SEPARATOR .. progress.failures .. " catalogs unavailable"
     end
     window.status:SetText(message)
+    codexView.CheckHeader()
 end
 
 -- Sidebar ---------------------------------------------------------------------------------------
@@ -2504,11 +2758,40 @@ local function SidebarEntries()
     end
     local function AddCollection(collection)
         local label = SidebarName(collection.name)
+        local active = not allInstances and activeCollection == collection
+        -- A profession in the crafting codex or with gathering notes lists its sections under it, and shows your skill.
+        local codex = addon.codex
+        local crafting = activeCategory.name == "Crafting"
+        local gathering = crafting and codex.IsGathering(collection.key)
+        local codexSections = crafting and (gathering or codex.IsProfession(collection.key))
+        local skill = codexSections and codex.PlayerSkill(collection.key)
         -- Quest catalogs carry their level range in the name already.
-        Add({ label = label, right = not activeCategory.byLevel and LevelText(collection) or nil, tooltip = label ~= collection.name and collection.name or nil,
-            selected = not allInstances and activeCollection == collection, onClick = function()
+        Add({ label = label, right = skill and tostring(skill) or (not activeCategory.byLevel and LevelText(collection) or nil),
+            tooltip = skill and ("Your " .. collection.name .. " skill: " .. skill) or (label ~= collection.name and collection.name or nil),
+            selected = active and not codexSections, open = active and codexSections or nil, onClick = function()
                 if activeCollection ~= collection or allInstances or activeSource then SelectCollection(collection) end
             end })
+        if active and codexSections then
+            -- Gathering pages list their finds first (all, then by section); Mining's smelting recipes follow.
+            local total = 0
+            local sections = gathering and codex.GatherSections(collection.key) or codex.Sections(collection.key)
+            for _, section in ipairs(sections) do total = total + section.count end
+            Add({ label = gathering and ("All " .. codex.GatherNoun(collection.key)) or "All recipes", level = 2,
+                right = tostring(total), selected = activeSource == nil, onClick = function()
+                    if activeSource then SelectSource(nil) end
+                end })
+            if gathering then
+                for _, section in ipairs(sections) do
+                    Add({ label = section.name, level = 2, right = tostring(section.count),
+                        selected = activeSource == section.index,
+                        onClick = function() if activeSource ~= section.index then SelectSource(section.index) end end })
+                end
+            end
+            for _, section in ipairs(codex.IsProfession(collection.key) and codex.Sections(collection.key) or {}) do
+                Add({ label = section.name, level = 2, right = tostring(section.count), selected = activeSource == section.index,
+                    onClick = function() if activeSource ~= section.index then SelectSource(section.index) end end })
+            end
+        end
     end
     local list = collections or {}
     if activeCategory.kind == "dungeons" or activeCategory.byLevel then
@@ -2598,23 +2881,41 @@ local function UpdateSourcePanel()
     local entries = { { label = AllSourcesLabel(), level = 1, selected = activeSource == nil,
         onClick = function() if activeSource then SelectSource(nil) end end } }
     -- Bosses are numbered like chapters (I, II, III...) in dungeons and raids; trash and other sources aren't.
-    local chapter, widest = 0, 0
+    -- Trash comes after the last boss; anything listed after it (such as tier sets) isn't a boss either.
+    local afterTrash, trashSeen = {}, false
     for _, source in ipairs(browseSources) do
-        local number
-        -- Trash comes after the last boss; anything listed after it (such as tier sets) isn't a boss either.
-        if source.isTrash then chapter = false end
-        -- Shared loot pools, chests, set lists and the like sit among the bosses in a few instances; they get no
-        -- numeral (Chest of The Seven, Knot Thimblejack's Cache, the Dark Coffer, Gordok Tribute, Defias Gunpowder).
-        local lower = source.name:lower()
-        local extra = lower:find("sets$") or lower:find("shared") or lower:find("chest") or lower:find("cache")
-            or lower:find("coffer") or lower:find("tribute") or lower:find("gunpowder")
-        if activeCategory.kind and chapter and not extra then
-            chapter = chapter + 1
-            number = theme.RomanNumeral(chapter)
-            widest = math.max(widest, theme.MeasureText(theme.fonts.Small, number))
+        trashSeen = trashSeen or source.isTrash == true
+        afterTrash[source] = trashSeen
+    end
+    local widest = 0
+    local function AddSources(sources)
+        local chapter = 0
+        for _, source in ipairs(sources) do
+            local number
+            -- Shared loot pools, chests, set lists and the like sit among the bosses in a few instances; they get
+            -- no numeral (Chest of The Seven, Knot Thimblejack's Cache, the Dark Coffer, Gordok Tribute, Defias
+            -- Gunpowder).
+            local lower = source.name:lower()
+            local extra = lower:find("sets$") or lower:find("shared") or lower:find("chest") or lower:find("cache")
+                or lower:find("coffer") or lower:find("tribute") or lower:find("gunpowder")
+            if activeCategory.kind and not afterTrash[source] and not extra then
+                chapter = chapter + 1
+                number = theme.RomanNumeral(chapter)
+                widest = math.max(widest, theme.MeasureText(theme.fonts.Small, number))
+            end
+            entries[#entries + 1] = { label = source.name, level = 1, selected = activeSource == source.index,
+                number = number, onClick = function() if activeSource ~= source.index then SelectSource(source.index) end end }
         end
-        entries[#entries + 1] = { label = source.name, level = 1, selected = activeSource == source.index, number = number,
-            onClick = function() if activeSource ~= source.index then SelectSource(source.index) end end }
+    end
+    -- Stratholme lists its Live and Undead sides apart, each numbered from I.
+    local sides = addon.GetSourceSides(activeCollection.key, browseSources)
+    if sides then
+        for _, side in ipairs(sides) do
+            entries[#entries + 1] = { label = side.name, group = true, level = 1 }
+            AddSources(side.sources)
+        end
+    else
+        AddSources(browseSources)
     end
     -- Names start just after the widest numeral (XXVIII is wider than XX), lined up on every row.
     local indent = math.max(40, 10 + widest + 8)
@@ -2883,6 +3184,9 @@ function windowFit.LayoutResults()
             button:GetFontString():SetJustifyH(column.align or "LEFT")
         end
     end
+    addon.codex.LayoutColumns(width)
+    window.codexHeader:Layout(width, codexView.HeaderMode())
+    window.columnHeader:SetShown(not window.codexHeader:IsShown())
     window.slotStrip:FitHint()
     window.filterBar:FitSync()
     windowFit.FitHeader()
@@ -2894,10 +3198,18 @@ function windowFit.Relayout()
     windowFit.pending = false
     if not window:IsShown() or not window.resultsInset then return end
     windowFit.LayoutResults()
+    -- Open codex details and gathering notes wrap to the new width, which changes their height: those lists are
+    -- rebuilt.
+    if addon.codex.HasExpanded() or codexView.Gathering() then
+        Refresh(true)
+        return
+    end
     window.scroll:ForEachFrame(function(row)
         if row.item then
             LayoutRow(row)
             UpdateRowItem(row)
+        elseif row.codexElement then
+            addon.codex.UpdateRow(row)
         end
     end)
 end
@@ -3008,6 +3320,8 @@ UpdateView = function()
     window.listHeader:SetShown(showingList)
     window.columnHeader:ClearAllPoints()
     window.columnHeader:SetPoint("TOPLEFT", window.results, "TOPLEFT", 0, showingList and -HEIGHTS.listHeader or 0)
+    window.codexHeader:ClearAllPoints()
+    window.codexHeader:SetPoint("TOPLEFT", window.results, "TOPLEFT", 0, 0)
     windowFit.LayoutResults()
 
     -- Footer: Hide saved and the Add to list while browsing.
@@ -3018,7 +3332,7 @@ UpdateView = function()
     window.status:SetPoint("RIGHT", window.status:GetParent(), "RIGHT", gearView and -590 or -420, 0)
     -- The class tickbox belongs to the Browse tabs and search, and always checks your own class.
     local classOnly = window.classOnly
-    classOnly:SetShown(browsing and not gearView)
+    classOnly:SetShown(browsing and not gearView and not codexView.Active() and not codexView.Gathering())
     if classOnly:IsShown() then
         local class = addon.GetSpecClass(ViewFilters().classToken)
         classOnly.className = class and class.name or "your class"
@@ -3029,6 +3343,8 @@ UpdateView = function()
         window.status:SetPoint("RIGHT", classOnly, "LEFT", -16, 0)
     end
     window.searchHint:SetText(showingList and "Type an item, stat or note to filter your list"
+        or (codexView.Active() and not searchAll) and "Type a recipe, item, material or place to filter the list"
+        or (codexView.Gathering() and not searchAll) and "Type an item or zone to filter the list"
         or "Type an item, stat or place to filter the list")
     if gearView then
         window.picks:GenerateMenu()
@@ -3394,6 +3710,10 @@ do
             ClearFocusedItem()
             ChangeFilters()
         end)
+        window.codexFilters = addon.codex.CreateFilterBar(window, function()
+            ClearFocusedItem()
+            ChangeFilters()
+        end)
         -- Above the row's parchment, which would otherwise cover parts of them (see CreateBrowserFilterBar).
         window.stageToggle:SetFrameLevel(row:GetFrameLevel() + 2)
 
@@ -3655,7 +3975,9 @@ do
         end
         header.bar:SetScript("OnSizeChanged", header.bar.FitFill)
 
-        header.progressToggle = theme.CreateSegmented(header, listProgressOptions, 78, function(key)
+        header.progressToggle = theme.CreateSegmented(header, {
+            { key = "all", label = "All" }, { key = "needed", label = "Needed" }, { key = "acquired", label = "Acquired" },
+        }, 78, function(key)
             GetListFilters().progress = key ~= "all" and key or nil
             ChangeFilters()
         end)
@@ -3759,6 +4081,11 @@ do
         end)
         reset:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
         window.resetSort = reset
+
+        -- The crafting codex's own columns, in place of the item columns on a profession's page.
+        window.codexHeader = addon.codex.CreateHeader(window.results)
+        window.codexHeader:SetFrameLevel(header:GetFrameLevel() + 1)
+        window.codexHeader.onSort = ChangeFilters
     end
 
     local function CreateFooter()
@@ -3876,6 +4203,12 @@ do
         -- The tag retry in SetTags is defined before UpdateRowItem, so it reaches it through the window.
         window.updateRow = UpdateRowItem
         window.refresh = Refresh
+        addon.codex.Attach({
+            RequestItem = RequestItem, ReadItemDetails = ReadItemDetails, OwnTooltip = OwnTooltip,
+            HideTooltip = HideTooltip, HandleItemModifiers = HandleItemModifiers, SetActionState = SetActionState,
+            Refresh = function(retainScroll) Refresh(retainScroll) end, ItemSource = codexView.ItemSource,
+            SaveState = codexView.SaveState, ToggleSave = codexView.ToggleSave,
+        })
 
         -- Dungeons is the landing view, unless an earlier session left the Browser on another page.
         activeCategory = addon.categories[1]
@@ -3906,7 +4239,7 @@ do
         local view = CreateScrollBoxListLinearView()
         if view.SetElementExtentCalculator then
             view:SetElementExtentCalculator(function(_, element)
-                return element.isHeader and HEIGHTS.groupHeader or LAYOUT.ROW_HEIGHT
+                return element.extent or (element.isHeader and HEIGHTS.groupHeader or LAYOUT.ROW_HEIGHT)
             end)
         else
             view:SetElementExtent(LAYOUT.ROW_HEIGHT)
@@ -4071,8 +4404,18 @@ events:SetScript("OnEvent", function(_, _, itemID, success)
     refreshPending = true
     local search = SearchText()
     local shared = SharedFilters()
-    local rebuild = window.rebuildPending or NeedsItemMetadata(CurrentSort().key, search, search:match("^%d+$"),
-        IsSpecView() or addon.HasStatFilters(shared), addon.HasQualityFilter(shared))
+    local rebuild
+    if codexView.Active() then
+        -- The codex sorts by skill unless a name column is picked; names only matter to a search, or to open
+        -- details, whose height follows their text.
+        rebuild = window.rebuildPending or search ~= "" or addon.codex.SortNeedsNames() or addon.codex.NeedsRebuild()
+    elseif codexView.Gathering() then
+        -- Gathering pages are in a fixed order: names only matter to a search.
+        rebuild = window.rebuildPending or search ~= ""
+    else
+        rebuild = window.rebuildPending or NeedsItemMetadata(CurrentSort().key, search, search:match("^%d+$"),
+            IsSpecView() or addon.HasStatFilters(shared), addon.HasQualityFilter(shared))
+    end
     C_Timer.After(rebuild and TIMING.REDRAW_SECONDS or TIMING.ROW_REDRAW_SECONDS, function()
         refreshPending = false
         if not window:IsShown() then return end
@@ -4080,7 +4423,7 @@ events:SetScript("OnEvent", function(_, _, itemID, success)
             window.rebuildPending = nil
             Refresh(true)
         else
-            window.scroll:ForEachFrame(UpdateRowItem)
+            window.scroll:ForEachFrame(codexView.UpdateRow)
         end
     end)
 end)

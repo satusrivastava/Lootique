@@ -2,7 +2,7 @@
 ## Title: Lootique
 ## Author: Bonkington-Firemaw
 ## Notes: Browse Classic Era loot, compare gear, and keep a wish list for each character.
-## Version: 1.2.1
+## Version: 1.3.0
 ## X-License: GPL v2
 ## SavedVariables: LootiqueRosterDB, LootiqueCustomListsDB
 ## SavedVariablesPerCharacter: LootiqueCharacterDB
@@ -22,6 +22,7 @@ GearRecommendations.lua
 CustomLists.lua
 WishList.lua
 SavedData.lua
+Codex.lua
 Lootique.lua
 AutoAcquire.lua
 Alerts.lua
