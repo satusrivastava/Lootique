@@ -8,10 +8,19 @@ addon.categories = {
     -- Quest reward gear, one catalog per level range and one page per quest. Opens near your level, like dungeons.
     { name = "Quests", byLevel = true, sourceTitle = "Quests", otherLabel = "Other levels" },
     { name = "Collections" },
-    { name = "Crafting" },
+    -- Shown as "Professions" (1.3.1); the name stays "Crafting" because Lootique Data, saved pages and wish list
+    -- entries use it.
+    { name = "Crafting", label = "Professions" },
     { name = "Reputation" },
     { name = "PvP" },
 }
+
+-- The name a catalog tab shows: its label, or its name. Search asks for it on every item, so it's a lookup.
+local categoryLabels = {}
+for _, category in ipairs(addon.categories) do categoryLabels[category.name] = category.label or category.name end
+function addon.CategoryLabel(name)
+    return categoryLabels[name] or name
+end
 
 local CLASS_BITS = {
     WARRIOR = 1, PALADIN = 2, HUNTER = 4, ROGUE = 8, PRIEST = 16,

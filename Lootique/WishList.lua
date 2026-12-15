@@ -94,7 +94,8 @@ local function GroupBySource(items, collapsed)
     end)
     local out = {}
     for _, group in ipairs(order) do
-        AppendGroup(out, "source:" .. group.name, group.name, group.category, group, collapsed, function(list, members)
+        AppendGroup(out, "source:" .. group.name, group.name, group.category and addon.CategoryLabel(group.category), group,
+            collapsed, function(list, members)
             -- Bosses in the instance's own order, each under a quiet sub-heading when there's more than one.
             local bosses, bossOrder = {}, {}
             for _, item in ipairs(members) do

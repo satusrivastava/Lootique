@@ -1,8 +1,8 @@
 local _, addon = ...
 
 -- The crafting codex: every Classic Era craft with its recipe, what it makes, its materials and where the recipe
--- comes from, and the gathering pages (Mining, Herbalism, Skinning): every find with the skill it needs and where in
--- the world it is. Lootique Data carries both as compact strings (tools/codex). A profession is read the first time
+-- comes from, and the gathering pages (Mining, Herbalism, Skinning, Fishing): every find with the skill it needs and
+-- where in the world it is (Fishing: how often each zone gives it, under a box on where to fish). Lootique Data carries both as compact strings (tools/codex). A profession is read the first time
 -- it is opened, a recipe's sources the first time they are shown, and all of it is let go with the other indexes a
 -- few minutes after the window closes. Recipes that drop on other Browse pages and crafts found by Search everywhere
 -- use the same rows (addon.AppendGearThenOther, codex.AppendSearchResults).
@@ -53,7 +53,7 @@ local PROFESSION_SPELLS = {
     Skinning = 8613,
 }
 -- What a gathering page's "All" entry and status line call its finds.
-local GATHER_NOUNS = { Herbalism = { "herb", "herbs" } }
+local GATHER_NOUNS = { Herbalism = { "herb", "herbs" }, Fishing = { "catch", "catches" } }
 local TRAINER_NAMES = { RoguePoisons = "Rogue" }
 
 -- Crafting-only filters. "Learned from" groups the ways a recipe is found.
@@ -370,7 +370,8 @@ function codex.GatherZone(index)
     return gather.zones[index] or ""
 end
 
--- "id^section^skill^skillHigh^noSkill^zone.zone...^shown^how^note", one per find, in the page's order.
+-- "id^section^skill^skillHigh^noSkill^zone.zone...^shown^how^note", one per find, in the page's order. A Fishing zone
+-- may carry how often it gives the catch, in tenths of a percent ("12:243").
 local function ReadFinds(key)
     local gather = GatherData()
     if not gather or not codex.IsGathering(key) then return nil end
@@ -388,7 +389,16 @@ local function ReadFinds(key)
                 profession = key, zones = {}, shown = tonumber(fields[7]) or 1, how = fields[8] or "" }
             if fields[4] and fields[4] ~= "" then find.skillHigh = tonumber(fields[4]) end
             if fields[5] == "1" then find.noSkill = true end
-            for zone in (fields[6] or ""):gmatch("%d+") do find.zones[#find.zones + 1] = tonumber(zone) end
+            for token in (fields[6] or ""):gmatch("[^.]+") do
+                local zone, chance = token:match("^(%d+):?(%d*)$")
+                if zone then
+                    find.zones[#find.zones + 1] = tonumber(zone)
+                    if chance ~= "" then
+                        find.chances = find.chances or {}
+                        find.chances[#find.zones] = tonumber(chance) / 10
+                    end
+                end
+            end
             if fields[9] and fields[9] ~= "" then find.note = fields[9] end
             profession.finds[#profession.finds + 1] = find
             profession.byID[id] = profession.byID[id] or find
@@ -441,6 +451,44 @@ function codex.GatherSkillText(find)
     return find.profession .. " " .. find.skill .. (find.skillHigh and (DASH .. find.skillHigh) or "")
 end
 
+-- "24%", "3.8%" or "<1%": how often a zone gives a catch.
+local function ChanceText(chance)
+    if chance >= 10 then return math.floor(chance + 0.5) .. "%" end
+    if chance >= 1 then return (("%.1f"):format(chance):gsub("%.0$", "")) .. "%" end
+    return "<1%"
+end
+
+-- The Fishing skill each zone needs before anything bites, by zone index; and the guide's tiers.
+local function FishingData()
+    local gather = GatherData()
+    local stored = gather and type(gather.raw.Fishing) == "table" and gather.raw.Fishing
+    if not stored then return nil end
+    if not gather.fishing then
+        local fishing = { skills = {}, tiers = {} }
+        for zone, skill in tostring(stored.skills or ""):gmatch("(%d+):(%d+)") do
+            fishing.skills[tonumber(zone)] = tonumber(skill)
+        end
+        for _, record in ipairs(type(stored.tiers) == "table" and stored.tiers or {}) do
+            local skill, sure, zones = tostring(record):match("^(%d+)%^(%d+)%^(.*)$")
+            if skill then fishing.tiers[#fishing.tiers + 1] = { skill = tonumber(skill), sure = tonumber(sure), zones = zones } end
+        end
+        gather.fishing = fishing
+    end
+    return gather.fishing
+end
+
+-- "Wetlands 24%" (and its skill in the tooltip: "Wetlands 24% (55)").
+local function ZoneText(find, index, withSkill)
+    local zone = find.zones[index]
+    local text = codex.GatherZone(zone)
+    local chance = find.chances and find.chances[index]
+    if chance then text = text .. " " .. ChanceText(chance) end
+    local fishing = withSkill and find.profession == "Fishing" and FishingData()
+    local skill = fishing and fishing.skills[zone]
+    if skill then text = text .. " (" .. skill .. ")" end
+    return text
+end
+
 -- Your character ---------------------------------------------------------------------------------
 
 local function SpellInfo(spellID)
@@ -456,13 +504,14 @@ local function ProfessionSkillName(key)
     return SpellInfo(PROFESSION_SPELLS[key] or 0) or (data and data.byKey[key] and data.byKey[key].name) or key
 end
 
--- Your skill in a profession (and its cap), from the client's skill list. Nil if you don't have it.
+-- Your skill in a profession, its cap and what gear adds (a fishing pole or lure), from the client's skill list. Nil
+-- if you don't have it.
 function codex.PlayerSkill(key)
     if not GetNumSkillLines or not GetSkillLineInfo then return nil end
     local wanted = ProfessionSkillName(key)
     for index = 1, GetNumSkillLines() or 0 do
-        local name, isHeader, _, rank, _, _, maxRank = GetSkillLineInfo(index)
-        if not isHeader and name == wanted then return rank, maxRank end
+        local name, isHeader, _, rank, _, modifier, maxRank = GetSkillLineInfo(index)
+        if not isHeader and name == wanted then return rank, maxRank, tonumber(modifier) or 0 end
     end
 end
 
@@ -807,7 +856,7 @@ local function NotesLines(craft, mode, entry)
     if recipe then facts[#facts + 1] = recipe.bind == 1 and "BoP" or "Tradeable" end
     local spec = recipe and recipe.spec or craft.spec
     if spec then facts[#facts + 1] = spec .. " only" end
-    if recipe and recipe.rep then facts[#facts + 1] = recipe.rep .. (recipe.rank and (" " .. recipe.rank) or "") end
+    if recipe and recipe.rep then facts[#facts + 1] = addon.reputation.RecipeText(recipe.rep, recipe.rank) end
     if IsKnown(craft, KnownCrafts()) then facts[#facts + 1] = Colored(SKILL_COLORS[3], "Known") end
     if recipeID then
         local name, quality = ItemName(recipeID)
@@ -1050,6 +1099,7 @@ local function Measure(width, text, font)
     measure:SetText("")
     return math.max(measured, (breaks + 1) * math.ceil((size or 11) + 2))
 end
+codex.Measure = Measure
 
 local function DetailWidths()
     local width = columns.width or 800
@@ -1319,7 +1369,7 @@ function codex.AppendSearchResults(out, items, entries, search)
     end)
     -- With items above, the crafts get a heading and column names; on their own, the window's header names them.
     if #plain > 0 then
-        out[#out + 1] = { isHeader = true, title = "Crafting", subtitle = "Crafted items and the recipes that teach them",
+        out[#out + 1] = { isHeader = true, title = "Professions", subtitle = "Crafted items and the recipes that teach them",
             countText = #crafts == 1 and "1 craft" or (#crafts .. " crafts") }
         out[#out + 1] = { isCraftCaptions = true, mode = "search", extent = CAPTION_HEIGHT }
     end
@@ -1344,11 +1394,14 @@ local function FindText(find)
     local lines = {}
     if find.how ~= "" then lines[1] = find.how end
     local zones, shown = find.zones, {}
-    for index = 1, math.min(find.shown, #zones) do shown[index] = codex.GatherZone(zones[index]) end
-    local text = (#zones > 1 and "Most in " or "In ") .. table.concat(shown, ", ")
-    local more = #zones - #shown
-    if more > 0 then text = text .. " (+" .. more .. (more == 1 and " more zone)" or " more zones)") end
-    lines[#lines + 1] = text
+    for index = 1, math.min(find.shown, #zones) do shown[index] = ZoneText(find, index) end
+    -- Gear has no zones; a catch from pools alone names the pools' zones in its note.
+    if #shown > 0 then
+        local text = (#zones > 1 and "Most in " or "In ") .. table.concat(shown, ", ")
+        local more = #zones - #shown
+        if more > 0 then text = text .. " (+" .. more .. (more == 1 and " more zone)" or " more zones)") end
+        lines[#lines + 1] = text
+    end
     if find.note then lines[#lines + 1] = Colored(colors.rowSecondary, find.note) end
     return table.concat(lines, "\n")
 end
@@ -1440,6 +1493,16 @@ function codex.SortNeedsNames()
 end
 
 local function Toggle(element)
+    -- A guide box (how to earn reputation, where to fish) folds and opens; gathering finds have no details to open.
+    if element.isGuide then
+        element.toggle()
+        if ui then
+            ui.HideTooltip()
+            ui.Refresh(true)
+        end
+        return
+    end
+    if not element.craft then return end
     local open = expanded[element.mode]
     local spell = element.craft.spell
     open[spell] = not open[spell] or nil
@@ -1912,8 +1975,11 @@ local function BuildGather(row)
         GameTooltip:SetText(ItemName(find.id) or "Where to find it")
         if find.how ~= "" then GameTooltip:AddLine(find.how, 1, 1, 1, true) end
         local zones = {}
-        for index, zone in ipairs(find.zones) do zones[index] = codex.GatherZone(zone) end
-        GameTooltip:AddLine("Found in " .. table.concat(zones, ", "), 1, 1, 1, true)
+        for index in ipairs(find.zones) do zones[index] = ZoneText(find, index, true) end
+        if #zones > 0 then GameTooltip:AddLine("Found in " .. table.concat(zones, ", "), 1, 1, 1, true) end
+        if find.chances and find.profession == "Fishing" then
+            GameTooltip:AddLine("How often each zone gives it, and (the skill the zone needs).", 0.7, 0.7, 0.7, true)
+        end
         if find.note then GameTooltip:AddLine(find.note, 0.25, 1, 0.25, true) end
         GameTooltip:Show()
     end)
@@ -1948,7 +2014,89 @@ local function FillGather(row, element)
     if entry and ui then ui.SetActionState(frame.action, (ui.SaveState(entry))) end
 end
 
-local ROW_PARTS = { "codex", "codexDetail", "codexCaptions", "codexGather" }
+-- Guide boxes ----------------------------------------------------------------------------------
+
+-- A box above a page's list: how to earn a faction's reputation, or where to fish. Click anywhere on it to fold it
+-- to its first line or open it again; toggle keeps the choice.
+local GUIDE_PADDING = 10
+local GUIDE_TEXT_LEFT = GUIDE_PADDING + TOGGLE_SIZE + 6
+
+function codex.GuideElement(key, text, collapsed, width, toggle)
+    local height = Measure(math.max(200, (width or 800) - GUIDE_TEXT_LEFT - GUIDE_PADDING), text, theme.fonts.Body)
+    return { isGuide = true, key = key, text = text, collapsed = collapsed, toggle = toggle,
+        extent = height + 2 * GUIDE_PADDING }
+end
+
+local function BuildGuide(row)
+    local frame = CreateFrame("Frame", nil, row)
+    frame:SetAllPoints()
+    row.guide = frame
+    -- Plus or minus, as on the wish list's foldable groups.
+    frame.toggle = frame:CreateTexture(nil, "ARTWORK")
+    frame.toggle:SetSize(TOGGLE_SIZE, TOGGLE_SIZE)
+    frame.toggle:SetPoint("TOPLEFT", GUIDE_PADDING, -GUIDE_PADDING)
+    frame.text = theme.RowLabel(frame, "Body")
+    frame.text:SetPoint("TOPLEFT", GUIDE_TEXT_LEFT, -GUIDE_PADDING)
+    frame.text:SetPoint("BOTTOMRIGHT", -GUIDE_PADDING, GUIDE_PADDING)
+    frame.text:SetJustifyH("LEFT")
+    frame.text:SetJustifyV("TOP")
+    frame.text:SetWordWrap(true)
+    if frame.text.SetSpacing then frame.text:SetSpacing(0) end
+    return frame
+end
+
+local function FillGuide(row, element)
+    row.guide.toggle:SetTexture(element.collapsed and "Interface\\Buttons\\UI-PlusButton-Up"
+        or "Interface\\Buttons\\UI-MinusButton-Up")
+    row.guide.text:SetText(element.text)
+    theme.SetTextColor(row.guide.text, colors.rowSecondary)
+end
+
+-- Where to fish: each zone's skill, your own Fishing, and the few ways up. Folded, only the first line stays.
+function codex.IsFishingGuideCollapsed()
+    return addon.GetPreferences().fishGuideCollapsed == true
+end
+
+function codex.ToggleFishingGuide()
+    local preferences = addon.GetPreferences()
+    preferences.fishGuideCollapsed = not codex.IsFishingGuideCollapsed() or nil
+end
+
+function codex.FishingGuideElement(width)
+    local fishing = FishingData()
+    if not fishing then return nil end
+    local collapsed = codex.IsFishingGuideCollapsed()
+    local rank, _, bonus = codex.PlayerSkill("Fishing")
+    local skill = rank and (rank + (bonus or 0))
+    local first = theme.ColorCode(colors.inkHeading) .. "Where to fish|r   "
+    if rank then
+        first = first .. "Your Fishing: " .. rank .. ((bonus or 0) > 0 and (" +" .. bonus .. " from gear and lures") or "")
+            .. "."
+    else
+        first = first .. "Learn Fishing from a fishing trainer in any capital city."
+    end
+    local lines = { first }
+    if not collapsed then
+        lines[2] = "Every zone needs some Fishing before anything bites, and fish get away until the second number. "
+            .. "Poles and lures add skill."
+        for _, tier in ipairs(fishing.tiers) do
+            local range = tier.skill .. DASH .. tier.sure
+            -- Green where nothing gets away, yellow where some fish do, red where nothing bites yet.
+            if skill then
+                local color = skill >= tier.sure and SKILL_COLORS[3] or skill >= tier.skill and SKILL_COLORS[2]
+                    or colors.ink
+                range = Colored(color, range)
+            end
+            lines[#lines + 1] = BULLET .. range .. ": " .. tier.zones
+        end
+        lines[#lines + 1] = "Pools (schools of fish, floating wreckage) give their own catch most of the time: cast right into them. "
+            .. "Expert Fishing is a book from Old Man Heming in Booty Bay; Artisan is Nat Pagle's quest in Dustwallow Marsh. "
+            .. "The Stranglethorn Fishing Extravaganza runs on Sundays, 2 to 4 PM realm time."
+    end
+    return codex.GuideElement("Fishing", table.concat(lines, "\n"), collapsed, width, codex.ToggleFishingGuide)
+end
+
+local ROW_PARTS = { "codex", "codexDetail", "codexCaptions", "codexGather", "guide" }
 
 -- Lootique.lua's InitRow hands codex and gathering elements here. The row's item widgets are already hidden.
 function codex.InitRow(row, element)
@@ -1960,6 +2108,8 @@ function codex.InitRow(row, element)
         part, fill = "codexCaptions", FillCaptions
     elseif element.isGather then
         part, build, fill = "codexGather", BuildGather, FillGather
+    elseif element.isGuide then
+        part, build, fill = "guide", BuildGuide, FillGuide
     else
         part, build, fill = "codex", BuildCells, FillCells
     end
@@ -1981,6 +2131,8 @@ function codex.UpdateRow(row)
         FillCaptions(row, element)
     elseif element.isGather then
         if row.codexGather then FillGather(row, element) end
+    elseif element.isGuide then
+        if row.guide then FillGuide(row, element) end
     elseif row.codex then
         FillCells(row, element)
     end

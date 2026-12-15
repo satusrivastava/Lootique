@@ -90,8 +90,9 @@ local function ScoreWeapon(inventory, slot, stats, role)
     return 0
 end
 
--- PvE only: PvP shows up as item notes instead (ItemStats.lua addon.GetPvpNote).
-function addon.GetGearRecommendation(item, inventory, stats, details, classToken, spec)
+-- PvE only: PvP shows up as item notes instead (ItemStats.lua addon.GetPvpNote). hand asks for a one-hander's score
+-- in that hand instead of the hand the guide ranks it for.
+function addon.GetGearRecommendation(item, inventory, stats, details, classToken, spec, hand)
     local slot = inventory.slot and inventory.slot.key
     if not addon.IsRecommendationSlot(slot) or unobtainableGear[item.id] or not addon.IsPermanentGear(item.id, stats) then
         return nil
@@ -109,7 +110,8 @@ function addon.GetGearRecommendation(item, inventory, stats, details, classToken
 
     -- Guide picks outrank everything else, by the guide's rank and then its own order. One-handers ranked per hand
     -- also say which hand ("main" or "off").
-    local guide, _, rank, order, hand = addon.GetCuratedPveTag(item.id, classToken, spec and spec.bisRole)
+    local guide, _, rank, order
+    guide, _, rank, order, hand = addon.GetCuratedPveTag(item.id, classToken, spec and spec.bisRole, hand)
     if guide then return 6000 - rank * 1000 - math.min(order, 999) + base * 0.001, "curated", hand end
 
     if not addon.CanUseSpecItem(item, inventory, setup) then return nil end

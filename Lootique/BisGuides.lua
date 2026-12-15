@@ -1158,6 +1158,10 @@ local WEAPON_LIST_SPECS = { ["warrior-arms"] = "twoHand", ["paladin-retribution"
 -- Where each class's main hand score sits in a one-hander entry (its off hand score follows).
 local HAND_COLUMNS = { WARRIOR = 4, ROGUE = 6 }
 local HANDS = { "main", "off" }
+-- Hand-picked places (Satyam, 1.3.1): the weapon holds that place in that hand's list for that guide, as BiS, whatever
+-- the scores say. Backstab Rogues: Death's Sting is the best off hand (above Harbinger of Doom) and the second best
+-- main hand, so By Class & Spec lists it under both.
+local HAND_PICKS = { ["rogue-backstab"] = { [21126] = { off = 1, main = 2 } } }
 local weaponRanks = {}
 
 local function WeaponRanks(listKey, stage, classToken)
@@ -1185,8 +1189,9 @@ local function WeaponRanks(listKey, stage, classToken)
 end
 
 -- One-hander ranks for a spec at a stage: each hand ranks against its own best, then each weapon goes in the hand
--- where it comes closest to that hand's best (the main hand on a tie) and takes its stamp there. ranks[item] holds
--- the chosen hand, its rank (nil below Okay) and order, the note, and each hand's own rank and order.
+-- where it comes closest to that hand's best (the main hand on a tie) and takes its stamp there. A hand-picked
+-- weapon goes in its best placed hand, and also names the other one it is picked for. ranks[item] holds the chosen
+-- hand, its rank (nil below Okay) and order, the note, each hand's own rank and order, and that other hand (also).
 local function HandRanks(list, stage, classToken, guideKey)
     local cacheKey = "hands:" .. stage .. ":" .. guideKey
     local ranks = weaponRanks[cacheKey]
@@ -1196,26 +1201,38 @@ local function HandRanks(list, stage, classToken, guideKey)
     local column, spec = HAND_COLUMNS[classToken], addon.GetGuideSpec(guideKey)
     if not (column and spec) then return ranks end
     local index, pool, best = STAGE_INDEX[stage], {}, { 0, 0 }
+    -- Each hand-picked weapon's place in each hand, by item.
+    local pinned = HAND_PICKS[guideKey] or {}
     for _, entry in ipairs(list.entries) do
         if entry[3] <= index and addon.SpecHoldsWeaponType(spec, entry[2]) then
             pool[#pool + 1] = entry
-            best[1], best[2] = math.max(best[1], entry[column]), math.max(best[2], entry[column + 1])
+            -- A hand-picked weapon doesn't set the bar in a hand where its place is fixed.
+            local places = pinned[entry[1]] or {}
+            if not places.main then best[1] = math.max(best[1], entry[column]) end
+            if not places.off then best[2] = math.max(best[2], entry[column + 1]) end
         end
     end
     for hand, handKey in ipairs(HANDS) do
-        local picks = {}
+        local picks, placed = {}, {}
         for _, entry in ipairs(pool) do
             local score = entry[column + hand - 1]
-            if score > 0 then picks[#picks + 1] = { id = entry[1], share = score / best[hand], note = entry[8] } end
+            local place = pinned[entry[1]] and pinned[entry[1]][handKey]
+            if place then
+                placed[#placed + 1] = { id = entry[1], share = 1, note = entry[8], place = place }
+            elseif score > 0 then
+                picks[#picks + 1] = { id = entry[1], share = score / best[hand], note = entry[8] }
+            end
         end
         table.sort(picks, function(a, b)
             if a.share ~= b.share then return a.share > b.share end
             return a.id < b.id
         end)
+        table.sort(placed, function(a, b) return a.place < b.place end)
+        for _, pick in ipairs(placed) do table.insert(picks, math.min(pick.place, #picks + 1), pick) end
         for order, pick in ipairs(picks) do
             pick.order = order
             for rank, share in ipairs(list.hands[handKey]) do
-                if pick.share >= share then
+                if pick.place or pick.share >= share then
                     pick.rank = rank
                     break
                 end
@@ -1228,12 +1245,28 @@ local function HandRanks(list, stage, classToken, guideKey)
             item[handKey] = pick
         end
     end
-    for _, item in pairs(ranks) do
-        local main, off = item.main, item.off
-        item.hand = off and (not main or off.share > main.share) and "off" or "main"
+    for itemID, item in pairs(ranks) do
+        local main, off, places = item.main, item.off, pinned[itemID]
+        if places then
+            item.hand = (places.off or math.huge) < (places.main or math.huge) and "off" or "main"
+            item.also = places[item.hand == "off" and "main" or "off"] and (item.hand == "off" and "main" or "off")
+        else
+            item.hand = off and (not main or off.share > main.share) and "off" or "main"
+        end
         item.rank, item.order = item[item.hand].rank, item[item.hand].order
     end
     return ranks
+end
+
+-- The other hand a hand-picked one-hander is also ranked for in the guide (Death's Sting: "main" for Backstab
+-- Rogues), or nil.
+function addon.GetAlsoHand(itemID, classToken, guideKey)
+    local guide = classToken and GuideFor(classToken, guideKey)
+    local listKey = guide and WEAPON_LIST_SPECS[guide.key]
+    local list = listKey and WEAPON_LISTS[listKey]
+    if not (list and list.hands and HAND_PICKS[guide.key] and HAND_PICKS[guide.key][itemID]) then return nil end
+    local item = HandRanks(list, addon.GetBisStage(), classToken, guide.key)[itemID]
+    return item and item.also
 end
 
 -- How notes and tooltips name the hand a one-hander is ranked for: "BiS off hand".
@@ -1308,9 +1341,9 @@ end
 -- The stamp on a row: PvE first, always. The guide's own stamp and note stand; a PvP pick the guide ranks below
 -- BiS also says "BiS for PvP" (the third value is true), one it ranks BiS stays plain BiS, and one it doesn't
 -- rank at all gets the BiS-PvP stamp. Settings can turn the PvP part off. The fourth value is the hand a
--- one-hander's PvE stamp is for ("main" or "off"), for specs that rank each hand apart.
-function addon.GetGearStamp(itemID, classToken, guideKey)
-    local tag, note, _, _, hand = addon.GetCuratedPveTag(itemID, classToken, guideKey)
+-- one-hander's PvE stamp is for ("main" or "off"), for specs that rank each hand apart; hand asks for that hand's.
+function addon.GetGearStamp(itemID, classToken, guideKey, hand)
+    local tag, note, _, _, hand = addon.GetCuratedPveTag(itemID, classToken, guideKey, hand)
     local preferences = addon.GetPreferences and addon.GetPreferences()
     if not classToken or (preferences and preferences.pvpStamps == false) then return tag, note, false, hand end
     local guide = GuideFor(classToken, guideKey)

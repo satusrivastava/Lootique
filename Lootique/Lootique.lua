@@ -96,7 +96,7 @@ function codexView.Page()
         and activeCategory.name == "Crafting" and activeCollection ~= nil and not IsGlobalSearch() and activeCollection.key
 end
 
--- A gathering page (Mining, Herbalism, Skinning) lists its finds with notes on where in the world they are.
+-- A gathering page (Mining, Herbalism, Skinning, Fishing) lists its finds with notes on where in the world they are.
 -- Mining's smelting recipes (its Bars section) are a crafting page.
 function codexView.Gathering()
     local key = codexView.Page()
@@ -104,8 +104,15 @@ function codexView.Gathering()
         or false
 end
 
--- A profession's page on the Crafting tab shows the crafting codex: recipes, what they make, materials, notes
--- and where to learn them. Fishing stays an item list.
+-- A faction's page on the Reputation tab: a box on how to earn its reputation sits above the rewards.
+function codexView.RepPage()
+    return not showingList and not browsingSpec and not allInstances and activeCategory ~= nil
+        and activeCategory.name == "Reputation" and activeCollection ~= nil and not IsGlobalSearch()
+        and addon.reputation.IsFaction(activeCollection.key) and activeCollection.key or nil
+end
+
+-- A profession's page on the Professions tab (named "Crafting" inside) shows the crafting codex: recipes, what
+-- they make, materials, notes and where to learn them.
 function codexView.Active()
     local key = codexView.Page()
     return key and addon.codex.IsProfession(key) and not codexView.Gathering() or false
@@ -465,7 +472,8 @@ local function LoadCollectionItems()
         return
     end
     local items, sources, message = addon.GetCollectionItems(activeCollection, true)
-    browseItems, browseSources = items or {}, sources or {}
+    -- Reputation pages list standings from lowest to highest.
+    browseItems, browseSources = items or {}, addon.reputation.SortSources(activeCollection.key, sources or {})
     window.lootError = message
 end
 
@@ -723,8 +731,8 @@ local function GearRankTag(item, classToken, role)
     -- Settings can hide stamps everywhere but By Class & Spec, where the stamps are the point of the page.
     if addon.GetPreferences().guideStamps == false and not IsSpecView() then return end
     -- The third value: the guide ranks it below BiS but it is one of the spec's best for PvP. The fourth: the hand
-    -- a one-hander is ranked for.
-    return addon.GetGearStamp(item.id, classToken, role)
+    -- a one-hander is ranked for (a weapon listed under both hands says which one this row is).
+    return addon.GetGearStamp(item.id, classToken, role, item.handView)
 end
 
 -- "BiS for PvP", the note for a PvP pick the guide ranks below BiS. Gear that is one of the spec's best for PvP
@@ -797,6 +805,8 @@ local function NoteText(item)
     local pvp = not pvpPick and tag ~= addon.pvpStampTag and addon.GetPreferences().pvpNotes ~= false
         and addon.GetPvpNote(item, classToken, spec)
     if pvp then text = text == "" and pvp or (text .. " · " .. pvp) end
+    local repNote = addon.reputation.ItemNote(item)
+    if repNote then text = text == "" and repNote or (text .. " · " .. repNote) end
     return text
 end
 
@@ -816,12 +826,12 @@ local function MatchesQuery(item, details, search, searchID)
     local inventory = addon.GetInventoryInfo(item.id)
     if (details and details.sortName:find(search, 1, true))
         or Includes(item.source, search) or Includes(item.legacyName, search) or Includes(CollectionName(item), search)
-        or Includes(item.category, search) or MatchesReward(item, search) or (type(item.note) == "string" and Includes(item.note, search))
+        or Includes(item.category and addon.CategoryLabel(item.category), search) or MatchesReward(item, search) or (type(item.note) == "string" and Includes(item.note, search))
         or MatchesDropGroup(item, search)
         or Includes(inventory.label, search) then return true end
     for _, source in ipairs(item.sources or {}) do
         if Includes(source.source, search) or Includes(source.legacyName, search)
-            or Includes(source.category, search) or Includes(CollectionName(source), search)
+            or Includes(source.category and addon.CategoryLabel(source.category), search) or Includes(CollectionName(source), search)
             or MatchesReward(source, search) then return true end
     end
     return false
@@ -829,7 +839,7 @@ end
 
 local function SortValue(item, field)
     if field == RECOMMENDATION_SORT_KEY then
-        local recommendation = recommendations[item.id]
+        local recommendation = recommendations[item]
         return recommendation and recommendation.score
     elseif field == "source" then
         return (CollectionName(item) .. "\n" .. item.source):lower()
@@ -1226,6 +1236,9 @@ local function NoteParts(item)
     elseif handWords then
         table.insert(parts, 1, theme.ColorCode(colors.ink) .. handWords .. "|r")
     end
+    -- Faction rewards say when they're above your standing ("Needs Revered") and what a plain name hides; a stamp
+    -- still says who it's for first.
+    parts[#parts + 1] = addon.reputation.ItemNote(item)
     return tag, table.concat(parts, SEPARATOR), owner
 end
 
@@ -1367,13 +1380,14 @@ local function UpdateRowItem(row)
                 token.count == 1 and "reward" or "rewards")
     end
     row.subtext:SetText(subtext)
-    row.level:SetText(details and details.level or "-")
+    -- Item level only means something for gear: quest items, recipes and the like show a dash.
+    row.level:SetText(details and inventory.slots and details.level or "-")
 
     local hasGearNote = inventory.slots ~= nil
     -- Tags show before the item has loaded: Lootique Data carries them for every gear item.
     if columnByKey.tags.shown then SetTags(row, hasGearNote and ItemTags(item) or {}) end
     local tag, note, owner = nil, "", nil
-    if details and (hasGearNote or token) then tag, note, owner = NoteParts(item) end
+    if details and (hasGearNote or token or addon.reputation.ItemNote(item)) then tag, note, owner = NoteParts(item) end
     row.stampOwner = owner
     -- A green arrow on the icon: your spec's guide ranks this above what you wear in that slot.
     local upgrade = hasGearNote and tokenView.ShowsUpgrades() and addon.GetUpgradeOver(item.id)
@@ -1933,7 +1947,7 @@ end
 
 local function InitRow(row, element)
     if not row.built then BuildRow(row) end
-    if element.isCraft or element.isCraftDetail or element.isCraftCaptions or element.isGather then
+    if element.isCraft or element.isCraftDetail or element.isCraftCaptions or element.isGather or element.isGuide then
         codexView.InitRow(row, element)
         return
     end
@@ -2063,7 +2077,7 @@ local function BuildShortlist(buckets)
         for index = 1, limit do
             local pick = ranked[index]
             items[#items + 1] = pick.item
-            recommendations[pick.item.id] = pick
+            recommendations[pick.item] = pick
         end
         truncated = truncated or #ranked > limit
     end
@@ -2331,9 +2345,12 @@ function codexView.RefreshGather(retainScroll)
         profession = key, section = activeSource, search = search, entries = browseItems,
         destination = DestinationItems(), hideSaved = hideSaved, focusedItem = focusedItem,
     })
+    -- Fishing opens with where to fish: each zone's skill against your own.
+    local guide = key == "Fishing" and codex.FishingGuideElement(window.scroll:GetWidth())
+    if guide then table.insert(elements, 1, guide) end
     local stripe = false
     for _, element in ipairs(elements) do
-        if element.isHeader then
+        if element.isHeader or element.isGuide then
             stripe = false
         else
             stripes[element] = stripe or nil
@@ -2464,6 +2481,22 @@ Refresh = function(retainScroll)
                         end
                         local slotKey = inventory.slot and inventory.slot.key
                         local handSection = filters.handSections and (slotKey == "mainhand" or slotKey == "offhand")
+                        -- A weapon the guide picks for both hands (Death's Sting for Backstab Rogues) is listed under
+                        -- each: the second row stands for it in its other hand.
+                        local also = handSection and score and (matches or noteMatches)
+                            and addon.GetAlsoHand(item.id, filters.classToken, filters.spec and filters.spec.bisRole)
+                        if also then
+                            local alsoSlot = also == "off" and "offhand" or "mainhand"
+                            local alsoScore = addon.GetGearRecommendation(item, inventory, stats, details,
+                                filters.classToken, filters.spec, also)
+                            local slots = filters.shared.slots
+                            if alsoScore and (not next(slots) or slots[alsoSlot]) then
+                                if not buckets[alsoSlot] then buckets[alsoSlot] = {} end
+                                table.insert(buckets[alsoSlot], { item = setmetatable({ handView = also },
+                                    { __index = item }), score = alsoScore, category = "curated",
+                                    section = also == "off" and 2 or 1 })
+                            end
+                        end
                         if handSection then
                             -- Fury and Rogue one-handers go to the hand they're ranked for, with picks for each
                             -- hand. A slot button for the other hand leaves them out.
@@ -2543,7 +2576,7 @@ Refresh = function(retainScroll)
         elements = addon.SplitWeaponSections(items)
     elseif gearView and filters.handSections then
         elements = addon.SplitWeaponSections(items, "hands", function(item)
-            local pick = recommendations[item.id]
+            local pick = recommendations[item]
             return pick and pick.section
         end)
     end
@@ -2552,9 +2585,16 @@ Refresh = function(retainScroll)
         elements = addon.AppendGearThenOther({}, items, ShowsSourcePanel() and "drops" or "list")
     end
     if not showingList and not gearView then elements = tokenView.Expand(elements) end
+    -- A faction page opens with how to earn its reputation.
+    local repKey = not gearView and codexView.RepPage()
+    if repKey then
+        local withGuide = { addon.reputation.GuideElement(repKey, window.scroll:GetWidth()) }
+        for _, element in ipairs(elements) do withGuide[#withGuide + 1] = element end
+        elements = withGuide
+    end
     local stripe = false
     for _, element in ipairs(elements) do
-        if element.isHeader then
+        if element.isHeader or element.isGuide then
             stripe = false
         elseif not element.isCraftDetail and not element.isCraftCaptions then
             stripes[element] = stripe or nil
@@ -2765,9 +2805,13 @@ local function SidebarEntries()
         local gathering = crafting and codex.IsGathering(collection.key)
         local codexSections = crafting and (gathering or codex.IsProfession(collection.key))
         local skill = codexSections and codex.PlayerSkill(collection.key)
+        -- A faction shows your standing with it.
+        local standing, standingTip = addon.reputation.SidebarText(collection.key)
         -- Quest catalogs carry their level range in the name already.
-        Add({ label = label, right = skill and tostring(skill) or (not activeCategory.byLevel and LevelText(collection) or nil),
-            tooltip = skill and ("Your " .. collection.name .. " skill: " .. skill) or (label ~= collection.name and collection.name or nil),
+        Add({ label = label, right = skill and tostring(skill) or standing
+                or (not activeCategory.byLevel and LevelText(collection) or nil),
+            tooltip = skill and ("Your " .. collection.name .. " skill: " .. skill) or standingTip
+                or (label ~= collection.name and collection.name or nil),
             selected = active and not codexSections, open = active and codexSections or nil, onClick = function()
                 if activeCollection ~= collection or allInstances or activeSource then SelectCollection(collection) end
             end })
@@ -2806,6 +2850,19 @@ local function SidebarEntries()
             Add({ label = activeCategory.otherLabel or "Other dungeons", group = true })
         end
         for _, collection in ipairs(other) do AddCollection(collection) end
+    elseif activeCategory.name == "Crafting" then
+        -- Professions: the crafting ones first, then the gathering ones (Mining, Herbalism, Skinning, Fishing).
+        local crafts, gathers = {}, {}
+        for _, collection in ipairs(list) do
+            local gather = collection.key == "Fishing" or addon.codex.IsGathering(collection.key)
+            table.insert(gather and gathers or crafts, collection)
+        end
+        if #crafts > 0 then Add({ label = "Crafting", group = true }) end
+        for _, collection in ipairs(crafts) do AddCollection(collection) end
+        local order = { Mining = 1, Herbalism = 2, Skinning = 3, Fishing = 4 }
+        table.sort(gathers, function(a, b) return (order[a.key] or 9) < (order[b.key] or 9) end)
+        if #gathers > 0 then Add({ label = "Gathering", group = true }) end
+        for _, collection in ipairs(gathers) do AddCollection(collection) end
     else
         for _, collection in ipairs(list) do AddCollection(collection) end
     end
@@ -2934,7 +2991,7 @@ UpdateSidebar = function(retainScroll)
     elseif IsSpecView() then
         title = "Classes & Specs"
     else
-        title = sidebarTitles[activeCategory.kind] or activeCategory.name
+        title = sidebarTitles[activeCategory.kind] or activeCategory.label or activeCategory.name
     end
     panel.title:SetText(title)
     panel.newList:SetShown(showingList)
@@ -3200,7 +3257,7 @@ function windowFit.Relayout()
     windowFit.LayoutResults()
     -- Open codex details and gathering notes wrap to the new width, which changes their height: those lists are
     -- rebuilt.
-    if addon.codex.HasExpanded() or codexView.Gathering() then
+    if addon.codex.HasExpanded() or codexView.Gathering() or codexView.RepPage() then
         Refresh(true)
         return
     end
@@ -3563,6 +3620,8 @@ do
             GameTooltip:AddDoubleLine("Ctrl-click a slot button", "Pick several slots", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("Right-click a wish list item", "Move or copy it", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("Click a column name", "Sort by it", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Click a profession recipe", "Every way to learn it", 1, 0.82, 0, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Click How to earn or Where to fish", "Fold it away", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("Search tag:crit", "Gear with that stat", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("Search pvp", "Gear good for PvP", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("/lq here", "Open the dungeon you're in", 1, 0.82, 0, 1, 1, 1)
@@ -3656,7 +3715,7 @@ do
         browseLabel:SetText("BROWSE")
         local previous
         for _, category in ipairs(addon.categories) do
-            local tab = theme.CreateTab(nav, category.name, "Tab", function() SelectCategory(category) end, "ink")
+            local tab = theme.CreateTab(nav, category.label or category.name, "Tab", function() SelectCategory(category) end, "ink")
             tab.category = category
             if previous then
                 tab:SetPoint("LEFT", previous, "RIGHT", 4, 0)
@@ -4365,6 +4424,14 @@ end
 function addon.GetCharacterList()
     if not wishList then LoadList() end
     return wishList
+end
+
+-- Redraws the Reputation tab after your standing changed: the sidebar, notes and the How to earn box.
+function addon.RefreshReputation()
+    if not window or not window:IsShown() or showingList or not activeCategory
+        or activeCategory.name ~= "Reputation" then return end
+    UpdateSidebar(true)
+    Refresh(true)
 end
 
 -- Redraws the window after a list changed outside it, such as an item ticked off automatically.
