@@ -443,7 +443,7 @@ function viewAs.Spec()
     return addon.GetSpecByKey(addon.renamedSpecs and addon.renamedSpecs[key] or key)
 end
 
--- True when Browse follows another class, so your own character's rules (and green arrows) don't apply.
+-- True when Browse follows another class, so your own character's rules don't apply.
 function viewAs.OtherClass()
     local spec = viewAs.Spec()
     return spec ~= nil and spec.classToken ~= select(2, UnitClass("player"))
@@ -746,7 +746,8 @@ local function FilterCandidate(item, filters, forDisplay)
     -- The item a wish list row jumped to always shows, and so does the token it comes from.
     local focused = focusedItem ~= nil and (focusedItem == item.id or tokenView.HasReward(item.id, focusedItem))
     if (not filters.global and activeSource and activeSource ~= item.sourceIndex)
-        or (hideSaved and filters.destination[item.id] and not focused) then return nil end
+        or (hideSaved and filters.destination[item.id] and not focused)
+        or (windowFit.hideAcquired and not focused and addon.HasItem(item.id)) then return nil end
 
     if filters.gearView then
         if not inventory.slot or not addon.IsRecommendationSlot(inventory.slot.key)
@@ -1130,6 +1131,22 @@ local function ChangeFilters()
     QueueItemLoading()
 end
 
+-- Footer "Hide acquired": leaves out items this character already has (AutoAcquire.lua's HasItem).
+function addon.SetHideAcquired(checked)
+    windowFit.hideAcquired = not not checked
+    addon.GetPreferences().hideAcquired = windowFit.hideAcquired or nil
+    if window then
+        window.hideAcquired:SetChecked(windowFit.hideAcquired)
+        if window:IsShown() then ChangeFilters() end
+    end
+end
+
+-- Bags, bank or gear changed (AutoAcquire.lua batches the events): a page hiding acquired items redraws.
+function addon.RefreshHideAcquired()
+    if windowFit.hideAcquired and window and window:IsShown() and not showingList
+        and not windowFit.SettingsShown() then ChangeFilters() end
+end
+
 function addon.SetHideSaved(checked)
     hideSaved = not not checked
     addon.GetPreferences().hideSaved = hideSaved
@@ -1441,17 +1458,6 @@ local function UpdateRowItem(row)
     local tag, note, owner = nil, "", nil
     if details and (hasGearNote or token or addon.reputation.ItemNote(item)) then tag, note, owner = NoteParts(item) end
     row.stampOwner = owner
-    -- A green arrow on the icon: your spec's guide ranks this above what you wear in that slot.
-    local upgrade = hasGearNote and tokenView.ShowsUpgrades() and addon.GetUpgradeOver(item.id)
-    if upgrade and not row.upgrade then
-        row.upgrade = row.iconFrame:CreateTexture(nil, "OVERLAY")
-        row.upgrade:SetSize(14, 13)
-        row.upgrade:SetPoint("TOPRIGHT", 3, 3)
-        row.upgrade:SetTexture("Interface\\Buttons\\UI-SortArrow")
-        row.upgrade:SetTexCoord(0, 0.5625, 1, 0)
-        row.upgrade:SetVertexColor(0.25, 1, 0.25)
-    end
-    if row.upgrade then row.upgrade:SetShown(upgrade ~= nil and upgrade ~= false) end
     row.badge:SetShown(tag ~= nil)
     if tag then row.badge:SetTag(tag) end
     -- Stamps sit centred in a lane of their own, so every note starts at the same place, stamp or not.
@@ -1900,12 +1906,6 @@ local function BuildRow(row)
             end
             if #sources > 5 then GameTooltip:AddLine("+" .. (#sources - 5) .. " more sources", 0.73, 0.73, 0.73) end
         end
-        local upgrade = self.upgrade and self.upgrade:IsShown() and addon.GetUpgradeOver(self.item.id)
-        if upgrade then
-            local name = upgrade ~= 0 and api.GetItemInfo(upgrade)
-            GameTooltip:AddLine(upgrade == 0 and "Lootique: an upgrade, you wear nothing in this slot."
-                or ("Lootique: an upgrade over your " .. (name or "current item") .. " for your spec."), 0.25, 1, 0.25, true)
-        end
         local token = tokenView.info[self.item]
         if token then
             GameTooltip:AddLine(token.open and "Click to hide its rewards." or "Click to see what it turns into.", 0.25, 1, 0.25)
@@ -2012,7 +2012,6 @@ local function InitRow(row, element)
         row:SetAlpha(1)
         row:SetHeight(HEIGHTS.groupHeader)
         row.content:Hide()
-        if row.upgrade then row.upgrade:Hide() end
         row.stripe:Hide()
         row.base:Hide()
         row.paper:Hide()
@@ -2316,17 +2315,6 @@ function tokenView.Expand(elements)
         end
     end
     return out
-end
-
--- Upgrade arrows are about your own character: the Browse tabs and search, By Class & Spec on your own class,
--- and your own list. They follow the PvE guides.
-function tokenView.ShowsUpgrades()
-    if addon.GetPreferences().upgradeArrows == false then return false end
-    if showingList then return not viewedCharacter and not customListID end
-    if IsSpecView() then return activeSpec ~= nil and activeSpec.classToken == select(2, UnitClass("player")) end
-    -- Browse viewed as another class or spec is not about your character.
-    local spec = viewAs.Spec()
-    return spec == nil or spec == OwnSpec(select(2, UnitClass("player")), addon.GetPreferences())
 end
 
 function tokenView.Toggle(item)
@@ -2712,6 +2700,10 @@ Refresh = function(retainScroll)
             message = "No items match these filters."
         elseif search ~= "" then
             message = "No items match your search."
+        elseif hideSaved and windowFit.hideAcquired then
+            message = "Every item in this view is saved or already yours."
+        elseif windowFit.hideAcquired then
+            message = "You already have every item in this view."
         elseif hideSaved then
             message = "No unsaved items in this view."
         elseif filters.spec then
@@ -3459,7 +3451,15 @@ UpdateView = function()
     window.destination:SetShown(browsing)
     window.hideSaved:SetShown(browsing)
     window.picks:SetShown(gearView)
-    window.status:SetPoint("RIGHT", window.status:GetParent(), "RIGHT", gearView and -590 or -420, 0)
+    window.status:SetPoint("RIGHT", window.status:GetParent(), "RIGHT", -420, 0)
+    -- Hide acquired sits left of Hide saved on item pages (crafting and gathering pages list recipes and finds).
+    local hideAcquired = window.hideAcquired
+    hideAcquired:SetShown(browsing and not codexView.Active() and not codexView.Gathering())
+    if hideAcquired:IsShown() then
+        hideAcquired:ClearAllPoints()
+        hideAcquired:SetPoint("RIGHT", window.hideSaved, "LEFT", -(hideAcquired.label:GetStringWidth() + 18), 0)
+        window.status:SetPoint("RIGHT", gearView and window.picks or hideAcquired, "LEFT", -16, 0)
+    end
     -- The class tickbox belongs to the Browse tabs and search, and always checks your own class.
     local classOnly = window.classOnly
     classOnly:SetShown(browsing and not gearView and not codexView.Active() and not codexView.Gathering())
@@ -3469,7 +3469,7 @@ UpdateView = function()
         classOnly:SetHitRectInsets(0, -classOnly.label:GetStringWidth() - 4, 0, 0)
         classOnly:SetChecked(ClassGearOnly())
         classOnly:ClearAllPoints()
-        classOnly:SetPoint("RIGHT", window.hideSaved, "LEFT", -(classOnly.label:GetStringWidth() + 18), 0)
+        classOnly:SetPoint("RIGHT", hideAcquired, "LEFT", -(classOnly.label:GetStringWidth() + 18), 0)
         window.status:SetPoint("RIGHT", classOnly, "LEFT", -16, 0)
     end
     window.searchHint:SetText(showingList and "Type an item, stat or note to filter your list"
@@ -3700,11 +3700,10 @@ do
             GameTooltip:AddDoubleLine("Search tag:crit", "Gear with that stat", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("Search pvp", "Gear good for PvP", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("/lq here", "Open the dungeon you're in", 1, 0.82, 0, 1, 1, 1)
-            GameTooltip:AddLine("A green arrow on an icon means your spec's guide ranks it above what you wear.", 0.25, 1, 0.25, true)
             GameTooltip:AddLine("Pick Pre-raid, MC, BWL, AQ or Naxx in By Class & Spec to follow that stage's guides.", 1, 1, 1, true)
             GameTooltip:AddLine("Picks are for PvE first. A dark BiS-PvP stamp marks your spec's best PvP gear, and other gear"
                 .. " with lots of Stamina says \"Good for PvP\" in its note.", 1, 1, 1, true)
-            GameTooltip:AddLine("Turn stamps, green arrows and these notes on or off in Settings, under Notes and hints.", 1, 1, 1, true)
+            GameTooltip:AddLine("Turn stamps and these notes on or off in Settings, under Notes and hints.", 1, 1, 1, true)
             GameTooltip:Show()
         end
         help = theme.CreateTab(header, "?", "Tab", ShowHelp, "roller")
@@ -3835,7 +3834,7 @@ do
             button:HookScript("OnEnter", function(self)
                 OwnTooltip(self)
                 GameTooltip:SetText(stage.key == "pre" and "Pre-raid gear" or (stage.name .. " gear"))
-                GameTooltip:AddLine("Stamps, picks and green arrows follow your spec's guide for this stage.", 1, 1, 1, true)
+                GameTooltip:AddLine("Stamps and picks follow your spec's guide for this stage.", 1, 1, 1, true)
                 GameTooltip:Show()
             end)
             button:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -3888,7 +3887,7 @@ do
             OwnTooltip(self)
             GameTooltip:SetText("View as")
             GameTooltip:AddLine("Browse the loot as another class and spec: which gear it can equip, and its stamps and"
-                .. " notes. Your wish list and green arrows stay about your own character.", 1, 1, 1, true)
+                .. " notes. Your wish list stays about your own character.", 1, 1, 1, true)
             GameTooltip:Show()
         end)
         viewAsMenu:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -4272,6 +4271,16 @@ do
         window.hideSaved = theme.CreateCheck(footer, "Hide saved", addon.SetHideSaved)
         window.hideSaved:SetPoint("RIGHT", destination, "LEFT", -96, 0)
         theme.SetTextColor(window.hideSaved.label, colors.rollerLabel)
+        window.hideAcquired = theme.CreateCheck(footer, "Hide acquired", addon.SetHideAcquired)
+        theme.SetTextColor(window.hideAcquired.label, colors.rollerLabel)
+        window.hideAcquired:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:SetText(self.label:GetText(), 1, 1, 1)
+            GameTooltip:AddLine("Hides items this character already has: in your bags, bank or gear, or ticked off"
+                .. " on your own list.", nil, nil, nil, true)
+            GameTooltip:Show()
+        end)
+        window.hideAcquired:SetScript("OnLeave", GameTooltip_Hide)
         -- Ticked by default. Unticked, catalogs and search also show gear and sets for other classes.
         window.classOnly = theme.CreateCheck(footer, "Class equippable only", function(checked)
             -- Ticked is the default, so only the unticked state is saved.
@@ -4295,7 +4304,7 @@ do
             GameTooltip:Show()
         end)
         window.classOnly:SetScript("OnLeave", GameTooltip_Hide)
-        picks:SetPoint("RIGHT", window.hideSaved, "LEFT", -16, 0)
+        picks:SetPoint("RIGHT", window.hideAcquired, "LEFT", -16, 0)
     end
 
     CreateWindow = function()
@@ -4515,10 +4524,6 @@ function addon.RefreshReputation()
 end
 
 -- Redraws the window after a list changed outside it, such as an item ticked off automatically.
--- Draws the visible rows again without rebuilding the list (the upgrade arrows after you change gear).
-function addon.RedrawRows()
-    if window and window:IsShown() then window.scroll:ForEachFrame(codexView.UpdateRow) end
-end
 
 function addon.RefreshList()
     if not window or not window:IsShown() then return end
@@ -4590,8 +4595,10 @@ function addon.OpenWindow(toWishList)
     -- The header and footer tickboxes and the list you add to, as saved for this character.
     local preferences = addon.GetPreferences()
     hideSaved = preferences.hideSaved == true
+    windowFit.hideAcquired = preferences.hideAcquired == true
     searchAll = preferences.searchAll ~= false
     window.hideSaved:SetChecked(hideSaved)
+    window.hideAcquired:SetChecked(windowFit.hideAcquired)
     window.searchScope:SetChecked(searchAll)
     if not windowFit.listRestored then
         windowFit.listRestored = true
@@ -4635,10 +4642,19 @@ function addon.OpenCatalog(catalogKey)
     return false
 end
 
+-- Opening the window inside a dungeon or raid starts on that place's page, the first time there
+-- (Alerts.lua decides). True if it did.
+function windowFit.OpenHere()
+    local key = addon.CatalogToOpenHere and addon.CatalogToOpenHere()
+    return key ~= nil and addon.OpenCatalog(key)
+end
+
 -- Minimap left-click: the Browser, on the page you last had open. Closes it if it is already showing.
 function addon.ToggleBrowser()
     if window and window:IsShown() and not showingList then
         addon.CloseWindow()
+    elseif not (window and window:IsShown()) and windowFit.OpenHere() then
+        return
     else
         addon.OpenWindow(false)
     end
@@ -4660,7 +4676,7 @@ end
 function addon.ToggleWindow()
     if window and window:IsShown() then
         addon.CloseWindow()
-    else
+    elseif not windowFit.OpenHere() then
         addon.OpenWindow()
     end
 end

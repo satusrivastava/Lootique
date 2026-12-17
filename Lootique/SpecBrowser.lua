@@ -274,15 +274,6 @@ function addon.FitsSpecWeapons(inventory, spec)
     return true
 end
 
--- Whether the spec holds this kind of item in a hand ("main" or "off"): a Fury Warrior's one-hander goes in either,
--- a tank's only in the main hand. Specs without a weapon setup hold anything their class can.
-function addon.SpecHoldsInHand(spec, equipLoc, hand)
-    local setup = spec and weaponSetups[spec.weapons]
-    if not setup then return true end
-    local locations = setup[hand]
-    return locations ~= nil and locations[equipLoc] == true
-end
-
 -- Whether the spec fights with a weapon type (an item subclass). Specs without a list take any their class can use.
 function addon.SpecHoldsWeaponType(spec, subclass)
     if not spec then return false end

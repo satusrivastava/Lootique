@@ -23,6 +23,21 @@ local function Owned(itemID)
     return equippedOK and equipped == true
 end
 
+-- Browse's "Hide acquired": items this character has in bags, bank or gear, or has ticked off on its own
+-- list. Answers are kept until the bags, bank or gear change, so a page rebuild asks the game once per item.
+local ownedCache = {}
+
+function addon.HasItem(itemID)
+    local entry = addon.GetCharacterList()[itemID]
+    if type(entry) == "table" and entry.acquired == true then return true end
+    local known = ownedCache[itemID]
+    if known == nil then
+        known = Owned(itemID)
+        ownedCache[itemID] = known
+    end
+    return known
+end
+
 local function ItemText(itemID)
     local _, link = api.GetItemInfo(itemID)
     return link or ("item " .. itemID)
@@ -63,6 +78,8 @@ local function ScheduleScan()
     C_Timer.After(SCAN_DELAY, function()
         scanPending = false
         addon.ScanAcquired(false)
+        -- Hide acquired follows the bags once per batch of changes.
+        if addon.RefreshHideAcquired then addon.RefreshHideAcquired() end
     end)
 end
 
@@ -74,6 +91,7 @@ events:SetScript("OnEvent", function(self, event)
         -- Bags are filled in shortly after login; the first scan waits for them.
         C_Timer.After(LOGIN_DELAY, function()
             loggedIn = true
+            ownedCache = {}
             addon.ScanAcquired(true)
             for _, name in ipairs({ "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "BANKFRAME_OPENED",
                 "PLAYERBANKSLOTS_CHANGED" }) do
@@ -82,5 +100,6 @@ events:SetScript("OnEvent", function(self, event)
         end)
         return
     end
+    ownedCache = {}
     ScheduleScan()
 end)

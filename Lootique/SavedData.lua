@@ -2,7 +2,7 @@ local _, addon = ...
 
 -- Saved data -------------------------------------------------------------------------------------
 -- Every saved table carries a schema version, so later changes to its shape migrate once, in order.
-local SCHEMA_VERSION = 8
+local SCHEMA_VERSION = 9
 
 -- 0.10.28 gave a few catalogs plain names. Saved items carry the name of the catalog (and page) they came
 -- from, so the old names are swapped on every list: this character's, the alts' copies and the custom lists.
@@ -134,6 +134,10 @@ function addon.MigrateSavedData()
         if type(filters) == "table" and data.settings.specBrowserFilters == nil then
             data.settings.specBrowserFilters = CopyTable(filters)
         end
+    end
+    if version < 9 and type(data.settings) == "table" then
+        -- 1.4.2: the green upgrade arrow is gone, and so is its setting.
+        data.settings.upgradeArrows = nil
     end
     local rosterVersion = tonumber(LootiqueRosterDB.version) or 0
     for _, profile in pairs(LootiqueRosterDB.characters) do

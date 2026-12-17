@@ -134,6 +134,39 @@ local function CurrentCatalogs()
     return keys, name
 end
 
+-- Wings that share an instance ID, told apart by the map you are on (C_Map.GetBestMapForUnit). The tunnel
+-- into Dire Maul (map 234) belongs to no wing.
+local WING_MAPS = {
+    [302] = "ScarletMonasteryGraveyard", [303] = "ScarletMonasteryLibrary", [304] = "ScarletMonasteryArmory",
+    [305] = "ScarletMonasteryCathedral",
+    [235] = "DireMaulNorth", [236] = "DireMaulWest", [237] = "DireMaulWest", [238] = "DireMaulWest",
+    [239] = "DireMaulEast", [240] = "DireMaulEast",
+}
+
+local function InRaidGroup()
+    if IsInRaid then
+        local ok, inRaid = pcall(IsInRaid)
+        if ok then return inRaid == true end
+    end
+    return GetNumRaidMembers ~= nil and (GetNumRaidMembers() or 0) > 0
+end
+
+-- The wing you are standing in, when the game can tell: the map for Scarlet Monastery and Dire Maul, the
+-- group for Blackrock Spire (Upper needs a raid group; Lower and Upper share their maps). Nil otherwise.
+local function WingHere(keys)
+    local wing
+    if C_Map and C_Map.GetBestMapForUnit then
+        local ok, mapID = pcall(C_Map.GetBestMapForUnit, "player")
+        wing = ok and WING_MAPS[mapID]
+    end
+    if not wing and keys[1] == "LowerBlackrockSpire" then
+        wing = InRaidGroup() and "UpperBlackrockSpire" or "LowerBlackrockSpire"
+    end
+    for _, key in ipairs(keys) do
+        if key == wing then return wing end
+    end
+end
+
 local function DropsHere(entry, keys)
     if type(entry) ~= "table" or entry.acquired == true then return nil end
     for _, key in ipairs(keys) do
@@ -197,13 +230,13 @@ local function Remind()
         and "s" or "", name))
 end
 
--- /lq here: the Browser on the dungeon or raid you are in, on the wing with the most wanted items.
-function addon.OpenCurrentInstance()
+-- The catalog for where you are: the wing you stand in, else the wing with the most wanted items.
+local function CatalogHere()
     local keys = CurrentCatalogs()
-    if not keys then
-        Say("You're not in a dungeon or raid. Type /lq to open the window.")
-        return
-    end
+    if not keys then return end
+    if #keys == 1 then return keys[1] end
+    local wing = WingHere(keys)
+    if wing then return wing end
     local best = keys[1]
     local ok, _, byKey = pcall(CountHere, keys)
     if ok then
@@ -211,6 +244,29 @@ function addon.OpenCurrentInstance()
             if (byKey[key] or 0) > (byKey[best] or 0) then best = key end
         end
     end
+    return best
+end
+
+-- Opening the window inside a dungeon or raid starts on its page, once per place: after that the window
+-- keeps the pages you pick. A loading screen (a new instance, or leaving one) or another wing starts afresh.
+local openedHere
+
+function addon.CatalogToOpenHere()
+    if addon.GetPreferences().openInstance == false then return end
+    local ok, key = pcall(CatalogHere)
+    if not ok or not key or key == openedHere then return end
+    openedHere = key
+    return key
+end
+
+-- /lq here: the Browser on the dungeon or raid you are in.
+function addon.OpenCurrentInstance()
+    local best = CatalogHere()
+    if not best then
+        Say("You're not in a dungeon or raid. Type /lq to open the window.")
+        return
+    end
+    openedHere = best
     if not addon.OpenCatalog(best) then
         Say("This place is not in the loot tables. Type /lq to open the window.")
     end
@@ -222,16 +278,12 @@ local ready = false
 
 function addon.UpdateAlertEvents()
     if not ready then return end
-    local preferences = addon.GetPreferences()
     local drops = DropAlertOn()
     for _, name in ipairs({ "LOOT_OPENED", "START_LOOT_ROLL" }) do
         if drops then pcall(events.RegisterEvent, events, name) else events:UnregisterEvent(name) end
     end
-    if preferences.instanceReminder ~= false then
-        events:RegisterEvent("PLAYER_ENTERING_WORLD")
-    else
-        events:UnregisterEvent("PLAYER_ENTERING_WORLD")
-    end
+    -- Also starts a new place for opening on the dungeon you are in, so it stays on with the reminder off.
+    events:RegisterEvent("PLAYER_ENTERING_WORLD")
 end
 
 events:RegisterEvent("PLAYER_LOGIN")
@@ -246,7 +298,8 @@ events:SetScript("OnEvent", function(self, event, ...)
     elseif event == "START_LOOT_ROLL" then
         ScanRoll(...)
     elseif event == "PLAYER_ENTERING_WORLD" then
+        openedHere = nil
         -- Chat is busy during the loading screen; the reminder waits a moment so it is seen.
-        C_Timer.After(REMIND_DELAY_SECONDS, Remind)
+        if addon.GetPreferences().instanceReminder ~= false then C_Timer.After(REMIND_DELAY_SECONDS, Remind) end
     end
 end)

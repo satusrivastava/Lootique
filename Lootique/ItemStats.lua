@@ -126,9 +126,9 @@ end
 
 -- How many stats the tooltip reader has recorded, so a line can tell whether it gave one.
 local recordedStats = 0
--- Some lines only count some of the time. Their stat still shows as a tag, but its amount is kept apart for the
--- upgrade arrow: "undead" (against Undead and Demons only, flags.versusUndead), "ranged" (ranged attack power) and
--- "feral" (attack power in Cat and Bear form).
+-- Some lines only count some of the time. Their stat still shows as a tag, but its amount is kept apart: "undead"
+-- (against Undead and Demons only, flags.versusUndead), "ranged" (ranged attack power) and "feral" (attack power
+-- in Cat and Bear form).
 local lineCondition
 local function RecordTooltipStat(flags, stat, amount)
     recordedStats = recordedStats + 1

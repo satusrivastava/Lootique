@@ -20,8 +20,6 @@ local EQUIPPED_SLOTS = {
 }
 
 addon.wishListViews = VIEWS
--- The equipment slot numbers of each slot, for "Wearing:" and the upgrade arrow (Upgrades.lua).
-addon.equippedSlots = EQUIPPED_SLOTS
 
 function addon.GetListView()
     local view = addon.GetPreferences().listView

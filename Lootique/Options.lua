@@ -322,8 +322,8 @@ end
 
 -- Every option on these pages, cleared by Reset settings. Lists, filters and Browser pages are not here.
 local SETTING_KEYS = {
-    "showMinimapButton", "minimapAngle", "windowScale", "windowCenter", "windowSize", "textSize", "theme", "font",
-    "tooltipLine", "tooltipAlts", "tooltipRank", "guideStamps", "pvpStamps", "upgradeArrows", "pvpNotes", "schoolNotes",
+    "showMinimapButton", "openInstance", "minimapAngle", "windowScale", "windowCenter", "windowSize", "textSize", "theme", "font",
+    "tooltipLine", "tooltipAlts", "tooltipRank", "guideStamps", "pvpStamps", "pvpNotes", "schoolNotes",
     "autoAcquired",
     "dropAlert", "alertSound", "alertSoundKey", "instanceReminder",
 }
@@ -360,6 +360,9 @@ local function BuildSettings(content, skin)
     layout:Heading("Display")
     layout:Check("Show minimap button", "Left-click opens the Browser, Ctrl-click your wish list, right-click"
         .. " these settings. Drag it to move it.", "showMinimapButton", true, UpdateMinimapVisibility)
+    layout:Check("Open on the dungeon or raid you're in", "Opening Lootique inside a dungeon or raid shows that"
+        .. " place's loot, on the wing you're in. Only the first time in each place, so pages you pick stay put.",
+        "openInstance", true)
     -- Theme and font: picked from a list. A new theme needs a reload, so it asks first.
     layout:Label("Theme", LEFT + 4)
     local themePicker = Dropdown(content, 170, function()
@@ -470,9 +473,6 @@ local function BuildSettings(content, skin)
         "guideStamps", true, Redraw)
     layout:Check("Show BiS-PvP stamps", "Marks your spec's best PvP gear. PvE comes first: gear the guide ranks keeps"
         .. " its own stamp and says \"BiS for PvP\" beside it.", "pvpStamps", true, Redraw)
-    layout:Check("Show green upgrade arrows", "A small green arrow on an item's icon when it's an upgrade over what you"
-        .. " wear: better stats for your spec, or a higher guide rank for effects and set pieces.", "upgradeArrows", true,
-        Redraw)
     layout:Check("Show PvP notes", "Adds \"Good for PvP: high Stamina\" to gear with lots of Stamina and stats your"
         .. " spec uses.", "pvpNotes", true, Redraw)
     layout:Check("Show spell school notes", "For Mages and Warlocks: gear that only helps one school of spells says"

@@ -782,7 +782,7 @@ for key, rule in pairs(DERIVED_GUIDES) do guides[key] = DeriveGuide(guides[rule.
 
 -- Stages ------------------------------------------------------------------------------------------
 -- The guides above are for Naxxramas. By Class & Spec can pick an earlier stage (BisStages.lua): badges, picks,
--- the tooltip rank line and the upgrade arrow then follow that stage's guide for the spec.
+-- and the tooltip rank line then follow that stage's guide for the spec.
 local STAGE_ORDER = { "pre", "mc", "bwl", "aq", "naxx" }
 local STAGE_INDEX = { pre = 1, mc = 2, bwl = 3, aq = 4, naxx = 5 }
 -- The stage each raid's gear belongs to. Other catalogs (dungeons, quests, crafting, PvP...) fit every stage.
@@ -1429,40 +1429,6 @@ function addon.GetAlsoHand(itemID, classToken, guideKey)
     return item and item.also
 end
 
--- For the upgrade arrow: how a weapon stands in the spec's own weapon list with every weapon available. The hand-set
--- picks come first, in their order, then the list's own score for that hand. nil when the spec has no such list
--- (Hunters rank melee weapons on stats alone) or the list doesn't know the weapon. Values compare within one spec
--- and hand only.
-local PINNED_VALUE = 1000000
-local entryIndex = {}
-function addon.GetWeaponListValue(itemID, classToken, guideKey, hand)
-    local guide = classToken and GuideFor(classToken, guideKey, "naxx")
-    local listKey = guide and WEAPON_LIST_SPECS[guide.key]
-    if listKey ~= "twoHand" and listKey ~= "oneHand" then return nil end
-    local list = WEAPON_LISTS[listKey]
-    if not list.locations[addon.GetInventoryInfo(itemID).equipLoc] then return nil end
-    local index = entryIndex[listKey]
-    if not index then
-        index = {}
-        for _, entry in ipairs(list.entries) do index[entry[1]] = entry end
-        entryIndex[listKey] = index
-    end
-    local entry = index[itemID]
-    if not entry then return nil end
-    if list.hands then
-        local column = HAND_COLUMNS[classToken]
-        if not column then return nil end
-        local handKey = hand == "off" and "off" or "main"
-        local place = PickPlaces((HAND_PICKS[guide.key] or empty)[handKey])[itemID]
-        if place then return PINNED_VALUE - place.place end
-        return entry[column + (handKey == "off" and 1 or 0)]
-    end
-    if not addon.ClassUsesWeapon(entry[2], classToken) then return nil end
-    local place = PickPlaces(TWO_HAND_PICKS)[itemID]
-    if place then return PINNED_VALUE - place.place end
-    return entry[4]
-end
-
 -- How notes and tooltips name the hand a one-hander is ranked for: "BiS off hand".
 addon.handWords = { main = "main hand", off = "off hand" }
 
@@ -1481,8 +1447,7 @@ end
 
 -- Returns the badge, the note, the rank (1 best), the guide order and, for one-handers ranked per hand, the hand
 -- ("main" or "off"), or nothing when the guide skips the item. hand asks for the rank in that hand instead of the
--- hand the item is ranked for. stage asks for another stage than the one picked (the upgrade arrow uses "naxx",
--- where every item can be had).
+-- hand the item is ranked for. stage asks for another stage than the one picked.
 function addon.GetCuratedPveTag(itemID, classToken, guideKey, hand, stage)
     if not classToken then return end
     stage = stage or addon.GetBisStage()
