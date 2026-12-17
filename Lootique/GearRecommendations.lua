@@ -6,7 +6,7 @@ local temporaryGear = {
     [22736] = true, -- Andonisus, Reaper of Souls
 }
 local unobtainableGear = {
-    [17782] = true, -- Talisman of Binding Shard, listed under Collections > Unobtainable
+    [17782] = true, -- Talisman of Binding Shard (no longer listed since 1.4.3; kept in case another source lists it)
 }
 
 function addon.IsPermanentGear(itemID, stats)

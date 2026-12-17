@@ -2,7 +2,7 @@ local _, addon = ...
 
 -- Saved data -------------------------------------------------------------------------------------
 -- Every saved table carries a schema version, so later changes to its shape migrate once, in order.
-local SCHEMA_VERSION = 9
+local SCHEMA_VERSION = 10
 
 -- 0.10.28 gave a few catalogs plain names. Saved items carry the name of the catalog (and page) they came
 -- from, so the old names are swapped on every list: this character's, the alts' copies and the custom lists.
@@ -22,6 +22,63 @@ function addon.RenameSavedCatalogs(items)
                 if type(entry.source) == "string" and RENAMED_SOURCES[entry.source] then
                     entry.source = RENAMED_SOURCES[entry.source]
                 end
+            end
+        end
+    end
+end
+
+-- 1.4.3 gave the Collections catalogs and their sections consistent names. Saved items carry the catalog key, so
+-- the key says which catalog an old name belongs to (items saved before keys were stored match by the old name).
+local RENAMED_COLLECTIONS = {
+    AQSets = { "Ahn'Qiraj Sets", "Ahn'Qiraj sets" }, DungeonSets = { "Dungeon Sets", "Dungeon sets" },
+    TierSets = { "Tier Sets", "Tier sets" }, ZGSets = { "Zul'Gurub Sets", "Zul'Gurub sets" },
+    WorldEpics = { "World Epics", "World drops" },
+}
+local RENAMED_SECTIONS = {
+    AQSets = { ["Ahn'Qiraj 20 Sets"] = "Ahn'Qiraj 20 sets", ["Ahn'Qiraj 40 Sets"] = "Ahn'Qiraj 40 sets" },
+    DungeonSets = { ["Dungeon Set 1"] = "Dungeon set 1", ["Dungeon Set 2"] = "Dungeon set 2" },
+    TierSets = { ["Tier 1 Sets"] = "Tier 1 sets", ["Tier 2 Sets"] = "Tier 2 sets", ["Tier 2.5 Sets"] = "Tier 2.5 sets",
+        ["Tier 3 Sets"] = "Tier 3 sets" },
+    ZGSets = { ["Zul'Gurub Sets"] = "Class sets", ["Misc Sets"] = "Other sets" },
+    MiscSets = { ["Misc Sets"] = "Weapons and trinkets" },
+    Darkmoon = { ["Darkmoon Faire"] = "Ticket prizes", ["Classic"] = "Card decks" },
+    Halloween = { ["Hallow's End - Misc"] = "Other", ["Hallow's End - Wands"] = "Wands", ["Hallow's End - Masks"] = "Masks" },
+    WinterVeil = { ["Misc"] = "Other" },
+    ScourgeInvasion = { ["Scourge Invasion"] = "Argent Dawn rewards", ["Stratholme - Balzaphon"] = "Balzaphon (Stratholme)",
+        ["Scholomance - Lord Blackwood"] = "Lord Blackwood (Scholomance)", ["Dire Maul - Revanchion"] = "Revanchion (Dire Maul)",
+        ["Scarlet Monastery - Graveyard - Scorn"] = "Scorn (SM: Graveyard)", ["Shadowfang Keep - Sever"] = "Sever (Shadowfang Keep)",
+        ["Razorfen Downs - Lady Falther'ess"] = "Lady Falther'ess (Razorfen Downs)" },
+    Legendarys = { ["Quest Item"] = "Quest items" },
+    Mounts = { ["Faction Mounts"] = "Faction mounts" },
+    Tabards = { ["Tabard"] = "Drops" },
+    WorldEpics = { ["One-Handed Weapons"] = "Epic one-hand weapons", ["Two-Handed Weapons"] = "Epic two-hand weapons",
+        ["Ranged Weapons & Shield"] = "Epic ranged and shields", ["Trinket & Finger & Neck"] = "Epic rings, necks, trinkets",
+        ["Equip"] = "Epic armor" },
+}
+-- The catalog names these sections sit in, for items saved without a key (names as they were before 1.4.3).
+local SECTION_CATALOG_NAMES = {
+    MiscSets = "Other sets", Darkmoon = "Darkmoon Faire", Halloween = "Hallow's End", WinterVeil = "Feast of Winter Veil",
+    ScourgeInvasion = "Scourge Invasion", Legendarys = "Legendaries", Mounts = "Mounts", Tabards = "Tabards",
+}
+
+function addon.RenameSavedCollections(items)
+    if type(items) ~= "table" then return end
+    for _, entry in pairs(items) do
+        if type(entry) == "table" and type(entry.collection) == "string" then
+            local key = type(entry.catalogKey) == "string" and entry.catalogKey or nil
+            if not key then
+                for catalogKey, names in pairs(RENAMED_COLLECTIONS) do
+                    if entry.collection == names[1] then key = catalogKey end
+                end
+                for catalogKey, name in pairs(SECTION_CATALOG_NAMES) do
+                    if entry.collection == name then key = catalogKey end
+                end
+            end
+            local names = key and RENAMED_COLLECTIONS[key]
+            if names and entry.collection == names[1] then entry.collection = names[2] end
+            local sections = key and RENAMED_SECTIONS[key]
+            if sections and type(entry.source) == "string" and sections[entry.source] then
+                entry.source = sections[entry.source]
             end
         end
     end
@@ -139,12 +196,14 @@ function addon.MigrateSavedData()
         -- 1.4.2: the green upgrade arrow is gone, and so is its setting.
         data.settings.upgradeArrows = nil
     end
+    if version < 10 then addon.RenameSavedCollections(data.items) end
     local rosterVersion = tonumber(LootiqueRosterDB.version) or 0
     for _, profile in pairs(LootiqueRosterDB.characters) do
         if type(profile) == "table" then
             if rosterVersion < 4 then addon.RenameSavedCatalogs(profile.items) end
             if rosterVersion < 5 then profile.bisFocus = nil end
             if rosterVersion < 7 then addon.MigrateSpecChoice(profile, "specKey", "pveRole") end
+            if rosterVersion < 10 then addon.RenameSavedCollections(profile.items) end
         end
     end
     data.version = SCHEMA_VERSION

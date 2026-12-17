@@ -384,6 +384,9 @@ function addon.IndexGearStep()
     if not scan then
         scan = { category = 1, index = 1, catalogs = 0, failures = 0, byItem = {}, allItems = {} }
     end
+    -- The indexing ticker can switch from the search index to this one after this one finished (search, then
+    -- By Class & Spec): there's nothing left to do then.
+    if scan.done then return end
     if not addon.api.GetItemInfoInstant then
         scan.done = true
         scan.firstIssue = "This client does not expose equipment slots."

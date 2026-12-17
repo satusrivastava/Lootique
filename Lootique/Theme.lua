@@ -649,6 +649,34 @@ function theme.CreateCheck(parent, text, onClick)
     return check
 end
 
+-- A short hover tip for a control: a title and one plain line of help, the same look as Lootique's other tips.
+-- title and text may be functions of the frame, for words that change. Hooked, so the frame's own OnEnter and
+-- OnLeave keep working. anchor: a GameTooltip anchor, "ANCHOR_RIGHT" if left out.
+local function ShowTip(self)
+    local tip = self.lootiqueTip
+    local title = tip.title
+    if type(title) == "function" then title = title(self) end
+    if not title or title == "" then return end
+    local text = tip.text
+    if type(text) == "function" then text = text(self) end
+    GameTooltip:SetOwner(self, tip.anchor or "ANCHOR_RIGHT")
+    GameTooltip:SetText(title)
+    if text and text ~= "" then GameTooltip:AddLine(text, 1, 1, 1, true) end
+    GameTooltip:Show()
+end
+local function HideTip(self)
+    if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+end
+function theme.SetTip(frame, title, text, anchor)
+    if not frame then return end
+    local hooked = frame.lootiqueTip ~= nil
+    frame.lootiqueTip = { title = title, text = text, anchor = anchor }
+    if hooked then return end
+    frame:HookScript("OnEnter", ShowTip)
+    frame:HookScript("OnLeave", HideTip)
+    frame:HookScript("OnHide", HideTip)
+end
+
 -- Stat tags are tinted by family so a row scans at a glance, in tones that read on the theme's rows.
 theme.tagColors = {}
 local function TagColors()

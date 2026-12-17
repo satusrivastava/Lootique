@@ -7,7 +7,17 @@ addon.categories = {
     { name = "Raids", kind = "raids", default = "MoltenCore", allLabel = "All raids" },
     -- Quest reward gear, one catalog per level range and one page per quest. Opens near your level, like dungeons.
     { name = "Quests", byLevel = true, sourceTitle = "Quests", otherLabel = "Other levels" },
-    { name = "Collections" },
+    -- Collections are listed under headers (1.4.3). A catalog missing from every group goes under "Other" at the end.
+    { name = "Collections", groups = {
+        { label = "Gear sets", keys = { "DungeonSets", "TierSets", "ZGSets", "AQSets", "MiscSets" } },
+        { label = "Special gear", keys = { "Legendarys", "WorldEpics", "ClassQuests" } },
+        { label = "Collectibles", keys = { "Mounts", "Companions", "Tabards" } },
+        { label = "Useful items", keys = { "Keys", "Librams", "Bags" } },
+        { label = "Holidays", keys = { "LunarFestival", "Valentineday", "Noblegarden", "ChildrensWeek",
+            "MidsummerFestival", "HarvestFestival", "Halloween", "WinterVeil" } },
+        { label = "World activities", keys = { "Darkmoon", "GurubashiArena", "FishingExtravaganza", "SilithusAbyssal",
+            "ElementalInvasions", "ScourgeInvasion", "AQOpening" } },
+    } },
     -- Shown as "Professions" (1.3.1); the name stays "Crafting" because Lootique Data, saved pages and wish list
     -- entries use it.
     { name = "Crafting", label = "Professions" },
@@ -250,7 +260,8 @@ local function ReadAllClassItems(collection)
             end
         end
         if next(seen) then
-            sources[#sources + 1] = { index = raw.index, name = raw.name, legacyName = raw.legacyName, isTrash = raw.trash }
+            sources[#sources + 1] = { index = raw.index, name = raw.name, legacyName = raw.legacyName, isTrash = raw.trash,
+                classToken = raw.class }
         end
     end
     collection.allClassItems, collection.allClassSources = items, sources

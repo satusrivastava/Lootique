@@ -1,7 +1,7 @@
 local _, addon = ...
 
 local MAX_NAME_LENGTH = 48
-local SCHEMA_VERSION = 5
+local SCHEMA_VERSION = 6
 local nameDialog
 
 local function GetDatabase()
@@ -99,6 +99,8 @@ function addon.MigrateCustomLists()
             if version < 3 then list.bisFocus = nil end
             -- 0.10.30 and 1.1.0: merged and renamed specs (see SavedData.lua).
             if version < 5 and addon.MigrateSpecChoice then addon.MigrateSpecChoice(list, "specKey", "pveRole") end
+            -- 1.4.3: Collections catalogs and sections with consistent names (see SavedData.lua).
+            if version < 6 and addon.RenameSavedCollections then addon.RenameSavedCollections(list.items) end
         end
     end
     database.version = SCHEMA_VERSION

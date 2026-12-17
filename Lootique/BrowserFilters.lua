@@ -412,14 +412,8 @@ function addon.CreateBrowserFilterBar(parent, onChange)
     bar.sync = sync
     sync:SetFrameLevel(parent:GetFrameLevel() + 3)
     addon.theme.SetTextColor(sync.label, addon.theme.colors.barCheck)
-    sync:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText("Sync filters between Browse and Recommended", 1, 1, 1)
-        GameTooltip:AddLine("Ticked: the Browse tabs, search and By Class & Spec all use the same filters. "
-            .. "Unticked: By Class & Spec keeps its own.", nil, nil, nil, true)
-        GameTooltip:Show()
-    end)
-    sync:SetScript("OnLeave", GameTooltip_Hide)
+    addon.theme.SetTip(sync, "Sync filters between Browse and Recommended", "Ticked: the Browse tabs, search and"
+        .. " By Class & Spec all use the same filters. Unticked: By Class & Spec keeps its own.", "ANCHOR_TOP")
     local syncLabels = {
         browse = { "Sync filters with Recommended", "Sync with Recommended", "Sync filters", "Sync" },
         spec = { "Sync filters with Browse", "Sync with Browse", "Sync filters", "Sync" },

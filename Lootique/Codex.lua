@@ -2217,6 +2217,7 @@ function codex.CreateHeader(parent)
         codex.SetSort(nil)
         if header.onSort then header.onSort() end
     end)
+    theme.SetTip(reset, "Reset sort", "Back to sorting by skill, lowest first.")
     header.reset = reset
 
     -- mode is "crafting", "gather", or nil to hide the header.

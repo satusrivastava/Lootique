@@ -2724,7 +2724,8 @@ end
 -- Sidebar ---------------------------------------------------------------------------------------
 
 -- Shorter sidebar names for instances whose full names don't fit. The tooltip shows the full name.
-local sidebarNames = { ["The Temple of Atal'Hakkar"] = "Sunken Temple" }
+local sidebarNames = { ["The Temple of Atal'Hakkar"] = "Sunken Temple",
+    ["Stranglethorn Fishing Extravaganza"] = "Fishing Extravaganza" }
 
 local function SidebarName(name)
     return sidebarNames[name] or name:gsub("^Scarlet Monastery %- ", "SM: ")
@@ -2909,6 +2910,28 @@ local function SidebarEntries()
         table.sort(gathers, function(a, b) return (order[a.key] or 9) < (order[b.key] or 9) end)
         if #gathers > 0 then Add({ label = "Gathering", group = true }) end
         for _, collection in ipairs(gathers) do AddCollection(collection) end
+    elseif activeCategory.groups then
+        -- Collections: one header per group, catalogs in the group's order; anything not in a group comes last.
+        local byKey, placed = {}, {}
+        for _, collection in ipairs(list) do byKey[collection.key] = collection end
+        for _, group in ipairs(activeCategory.groups) do
+            local header = false
+            for _, key in ipairs(group.keys) do
+                local collection = byKey[key]
+                if collection then
+                    if not header then Add({ label = group.label, group = true }) header = true end
+                    AddCollection(collection)
+                    placed[collection] = true
+                end
+            end
+        end
+        local other = false
+        for _, collection in ipairs(list) do
+            if not placed[collection] then
+                if not other then Add({ label = "Other", group = true }) other = true end
+                AddCollection(collection)
+            end
+        end
     else
         for _, collection in ipairs(list) do AddCollection(collection) end
     end
@@ -2992,10 +3015,12 @@ local function UpdateSourcePanel()
     end
     -- Class equippable only: a quest or other page that holds only another class's gear (Aquatic Form for a
     -- Warrior) isn't listed. Bosses always are, so their numerals stay put, and so is the page you're on.
-    local classPages
+    -- A page that belongs to one class (Class quests) is listed only for that class.
+    local classPages, pageClass
     if ClassGearOnly() and not activeCategory.kind then
         local viewSpec = viewAs.OtherClass() and viewAs.Spec()
         local classToken = viewSpec and viewSpec.classToken or select(2, UnitClass("player"))
+        pageClass = classToken
         local classBit = addon.classBits[classToken]
         classPages = {}
         for _, item in ipairs(browseItems) do
@@ -3010,7 +3035,8 @@ local function UpdateSourcePanel()
     local function AddSources(sources)
         local chapter = 0
         for _, source in ipairs(sources) do
-            if not classPages or classPages[source.index] or source.index == activeSource then
+            local ownPage = not (pageClass and source.classToken and source.classToken ~= pageClass)
+            if not classPages or (classPages[source.index] and ownPage) or source.index == activeSource then
                 local number
                 -- Shared loot pools, chests, set lists and the like sit among the bosses in a few instances; they get
                 -- no numeral (Chest of The Seven, Knot Thimblejack's Cache, the Dark Coffer, Gordok Tribute, Defias
@@ -3024,7 +3050,7 @@ local function UpdateSourcePanel()
                     widest = math.max(widest, theme.MeasureText(theme.fonts.Small, number))
                 end
                 entries[#entries + 1] = { label = source.name, level = 1, selected = activeSource == source.index,
-                    number = number,
+                    number = number, classToken = source.classToken,
                     onClick = function() if activeSource ~= source.index then SelectSource(source.index) end end }
             end
         end
@@ -3767,6 +3793,8 @@ do
         end)
         window.searchScope = searchScope
         theme.SetTextColor(searchScope.label, colors.rollerLabel)
+        theme.SetTip(searchScope, "Search everywhere", "Ticked: search looks through every Browser tab at once,"
+            .. " professions included. Unticked: it only searches the page you have open.")
         searchScope:SetPoint("RIGHT", search, "LEFT", -(searchScope.label:GetStringWidth() + 18), 0)
     end
 
@@ -3992,6 +4020,7 @@ do
         panel.newList = theme.CreateButton(panel, "New list", 76, 22)
         panel.newList:SetPoint("TOPRIGHT", -10, -8)
         panel.newList:SetScript("OnClick", function() OpenListNamePrompt() end)
+        theme.SetTip(panel.newList, "New list", "Make a custom list of your own, such as for a second spec or a friend.")
         panel.empty = theme.Label(panel, "Small", colors.secondary)
         panel.empty:SetPoint("TOPLEFT", 12, -44)
         panel.empty:SetPoint("TOPRIGHT", -12, -44)
@@ -4080,6 +4109,9 @@ do
         end)
         header.forget = theme.CreateButton(header, "Forget", 80, 24)
         header.forget:SetPoint("RIGHT", header.export, "LEFT", -8, 0)
+        theme.SetTip(header.export, "Export", "Shows this list as text you can copy and paste anywhere.")
+        theme.SetTip(header.forget, "Forget", "Takes this character off your Alts list. It comes back the next time"
+            .. " they log in.")
         header.forget:SetScript("OnClick", function()
             local profile, key = ViewedProfile(), viewedCharacter
             if not profile then return end
@@ -4116,6 +4148,14 @@ do
             ChangeFilters()
         end)
         header.progressToggle:SetPoint("TOPLEFT", 0, -48)
+        local progressTips = {
+            all = "Show every item on the list.",
+            needed = "Show only items you still need.",
+            acquired = "Show only items you've ticked off.",
+        }
+        for _, button in ipairs(header.progressToggle.buttons) do
+            theme.SetTip(button, button:GetText(), progressTips[button.key])
+        end
 
         header.viewLabel = theme.Label(header, "Small", colors.secondary)
         header.viewLabel:SetPoint("LEFT", header.progressToggle, "RIGHT", 20, 0)
@@ -4126,6 +4166,14 @@ do
             Refresh()
         end)
         header.viewToggle:SetPoint("LEFT", header.viewLabel, "RIGHT", 8, 0)
+        local viewTips = {
+            list = "Everything in one list.",
+            source = "Grouped by dungeon, raid or catalog, then by boss.",
+            slot = "Grouped by slot, with what you wear there now.",
+        }
+        for _, button in ipairs(header.viewToggle.buttons) do
+            theme.SetTip(button, button:GetText(), viewTips[button.key])
+        end
         -- Sorting is by the column headers, as in the Browser.
         header.sortHint = theme.Label(header, "Small", colors.secondary)
         header.sortHint:SetPoint("TOPRIGHT", 0, -53)
@@ -4208,12 +4256,8 @@ do
             sort.key, sort.ascending = DefaultSortKey(), false
             ChangeFilters()
         end)
-        reset:SetScript("OnEnter", function(self)
-            OwnTooltip(self)
-            GameTooltip:SetText("Reset sort")
-            GameTooltip:Show()
-        end)
-        reset:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
+        theme.SetTip(reset, "Reset sort", "Back to the usual order: best picks first in By Class & Spec, highest item"
+            .. " level first everywhere else.")
         window.resetSort = reset
 
         -- The crafting codex's own columns, in place of the item columns on a profession's page.
@@ -4254,6 +4298,9 @@ do
             root:SetScrollMode(320)
         end)
 
+        theme.SetTip(destination, "Add to", "The list the + buttons save to: your character's list or one of your custom"
+            .. " lists.", "ANCHOR_TOP")
+
         local picks = CreateFrame("DropdownButton", nil, footer, "WowStyle1DropdownTemplate")
         window.picks = picks
         picks:SetSize(150, 24)
@@ -4271,16 +4318,12 @@ do
         window.hideSaved = theme.CreateCheck(footer, "Hide saved", addon.SetHideSaved)
         window.hideSaved:SetPoint("RIGHT", destination, "LEFT", -96, 0)
         theme.SetTextColor(window.hideSaved.label, colors.rollerLabel)
+        theme.SetTip(window.hideSaved, "Hide saved", "Hides items already saved to the list picked under Add to.",
+            "ANCHOR_TOP")
         window.hideAcquired = theme.CreateCheck(footer, "Hide acquired", addon.SetHideAcquired)
         theme.SetTextColor(window.hideAcquired.label, colors.rollerLabel)
-        window.hideAcquired:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(self.label:GetText(), 1, 1, 1)
-            GameTooltip:AddLine("Hides items this character already has: in your bags, bank or gear, or ticked off"
-                .. " on your own list.", nil, nil, nil, true)
-            GameTooltip:Show()
-        end)
-        window.hideAcquired:SetScript("OnLeave", GameTooltip_Hide)
+        theme.SetTip(window.hideAcquired, "Hide acquired", "Hides items this character already has: in your bags, bank"
+            .. " or gear, or ticked off on your own list.", "ANCHOR_TOP")
         -- Ticked by default. Unticked, catalogs and search also show gear and sets for other classes.
         window.classOnly = theme.CreateCheck(footer, "Class equippable only", function(checked)
             -- Ticked is the default, so only the unticked state is saved.
@@ -4295,15 +4338,12 @@ do
             ChangeFilters()
         end)
         theme.SetTextColor(window.classOnly.label, colors.rollerLabel)
-        window.classOnly:SetScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(self.label:GetText(), 1, 1, 1)
-            GameTooltip:AddLine("Ticked: hides gear a " .. (self.className or "your class") .. " can't equip: the wrong armor type, "
-                .. "weapons it can't use, and items or set pieces made for other classes. Untick to see every item.",
-                nil, nil, nil, true)
-            GameTooltip:Show()
-        end)
-        window.classOnly:SetScript("OnLeave", GameTooltip_Hide)
+        theme.SetTip(window.classOnly, "Class equippable only", function(self)
+            local who = self.className
+            who = who and who ~= "your class" and ("a " .. who) or "your class"
+            return "Ticked: hides gear " .. who .. " can't equip: the wrong armor type, "
+                .. "weapons it can't use, and items or set pieces made for other classes. Untick to see every item."
+        end, "ANCHOR_TOP")
         picks:SetPoint("RIGHT", window.hideAcquired, "LEFT", -16, 0)
     end
 
