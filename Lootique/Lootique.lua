@@ -467,7 +467,8 @@ function viewAs.Text()
         local class = addon.GetSpecClass(classToken)
         name = class and class.name or "Your class"
     end
-    local r, g, b = theme.ClassColor(classToken)
+    -- drawn on the game's dark dropdown field, so the game's class colours in every theme
+    local r, g, b = theme.ClassColor(classToken, true)
     local text = ("|cff%02x%02x%02x%s|r"):format(math.floor(r * 255), math.floor(g * 255), math.floor(b * 255), name)
     return own and (text .. " (you)") or text
 end
@@ -3870,7 +3871,7 @@ do
                 function() PickViewAs(nil) end)
             root:CreateDivider()
             for _, class in ipairs(addon.GetSpecClasses()) do
-                local r, g, b = theme.ClassColor(class.token)
+                local r, g, b = theme.ClassColor(class.token, true)
                 local label = ("|cff%02x%02x%02x%s|r"):format(math.floor(r * 255), math.floor(g * 255), math.floor(b * 255),
                     class.name)
                 local picked = false

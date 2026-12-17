@@ -98,34 +98,36 @@ local PALETTES = {
         style = { grain = false, shine = true, caps = true, doubleRule = true, numerals = "roman", labelShadow = 0.6,
             boldStamps = true, darkDialogs = true },
     },
+    -- Linen: calm, dimmed paper rather than white. Each surface sits a clear step from the next (side panels,
+    -- bars, boss bands, rows), and every text colour meets 4.5:1 on the surfaces it is drawn on.
     linen = {
-        accent = "#9E2B25", border = "#A89A84", window = "#E4DACA", panel = "#E4DACA", divider = "#C9BBA4",
-        field = "#FFFDF8", text = "#1F1A16", secondary = "#574C41", buttonTop = "#FFFDF8", buttonBottom = "#EFE7DA",
-        active = "#F3E3C3", tab = "#EDE6DA", columnHeader = "#6C3836", saved = "#DDEFDF", check = "#3E8A4B",
-        glow = { "#FFFFFF", 0.7 }, highlight = { "#000000", 0.05 },
-        row = "#FFFDF8", rowStripe = "#F4EDE1", rowDivider = "#DDD1BE", rowHighlight = { "#8B1D1D", 0.06 },
-        rowText = "#1F1A16", rowSecondary = "#574C41", rowField = "#FFFDF8", chipBorder = "#E3BE5C",
-        rowRule = { "#DDD1BE", 0.8 }, branch = { "#9E2B25", 0.45 }, groupRule = { "#C9B48F", 1 },
-        headerRule = { "#C9B48F", 0.6 },
-        woodDark = "#2B2622", woodLight = "#2B2622", capDark = "#2B2622", capLight = "#2B2622", paperBar = "#EAE2D4",
-        headerBand = "#EFE2C8", ink = "#8E2A1C", inkHeading = "#8E2A1C", rollerText = "#CFC4B4",
+        accent = "#7E2418", border = "#6B5A41", window = "#C3B497", panel = "#C3B497", divider = "#A8987C",
+        field = "#F1ECE3", text = "#16110E", secondary = "#3B322A", buttonTop = "#F1ECE3", buttonBottom = "#E0D7C7",
+        active = "#E3CFA2", tab = "#D9CFBD", columnHeader = "#6C3836", saved = "#CFE0CB", check = "#2E6B36",
+        glow = { "#F1ECE3", 0.85 }, highlight = { "#000000", 0.06 },
+        row = "#E8E0D2", rowStripe = "#DED5C5", rowDivider = "#BDAF97", rowHighlight = { "#5A1A12", 0.08 },
+        rowText = "#16110E", rowSecondary = "#40362D", rowField = "#F1ECE3", chipBorder = "#A8833A",
+        rowRule = { "#BDAF97", 1 }, branch = { "#7E2418", 0.5 }, groupRule = { "#9C7E48", 1 },
+        headerRule = { "#9C7E48", 0.7 },
+        woodDark = "#2B2622", woodLight = "#2B2622", capDark = "#2B2622", capLight = "#2B2622", paperBar = "#D9CFBD",
+        headerBand = "#D8C39A", ink = "#7E2418", inkHeading = "#7E2418", rollerText = "#CFC4B4",
         rollerMuted = "#BDB2A3", rollerLabel = "#EDE5D8", wordmark = "#E3BE5C",
-        sidebarTop = "#D9CEBB", sidebarBottom = "#D9CEBB", sidebarEdge = "#B9AA92", sidebarMargin = { "#B9AA92", 0 },
-        numeral = "#8A5A2B", columnText = "#FFF4E6", columnAccent = "#F2D68A", columnRule = "#6C3836",
+        sidebarTop = "#C3B497", sidebarBottom = "#C3B497", sidebarEdge = "#8C7A5D", sidebarMargin = { "#8C7A5D", 0 },
+        numeral = "#553518", columnText = "#FFF4E6", columnAccent = "#F2D68A", columnRule = "#6C3836",
         columnDivider = { "#FFF4E6", 0.3 },
-        stampBisFill = "#9E2B25", stampBisText = "#FFFFFF", stampGreat = "#9E2B25", stampGood = "#6E5F4E",
-        stampOkay = "#857766", stampPvp = "#2E4A66", stampPvpText = "#FFFFFF",
-        quality0 = "#6B6B6B", quality1 = "#1F1A16", quality2 = "#1E6B0F", quality3 = "#0050B0", quality4 = "#6420A0",
-        quality5 = "#A84F00",
-        tagCaster = "#174A8B", tagPhysical = "#8E2414", tagTank = "#5E3F14", tagEffect = "#22662C", tagFire = "#A8320A",
-        tagFrost = "#145F96", tagNature = "#2A6E18", tagShadow = "#4E2280", tagArcane = "#8A1F72", tagAll = "#7A580C",
-        tagDefault = "#1F1A16", tagDot = "#8F8270",
-        skillOrange = "#CC5C0A", skillYellow = "#997800", skillGreen = "#26801F", skillGrey = "#736B66",
-        standingRed = "#B3211A", standingOrange = "#BF4D0D", standingYellow = "#8C7300", standingGreen = "#26801F",
-        reqLevel = "#B3241C",
-        barLabel = "#8E2A1C", barCheck = "#2F2822",
+        stampBisFill = "#8E2A1C", stampBisText = "#FFF4E6", stampGreat = "#7E2418", stampGood = "#4E4235",
+        stampOkay = "#584C3F", stampPvp = "#28425C", stampPvpText = "#FFF4E6",
+        quality0 = "#505050", quality1 = "#16110E", quality2 = "#165509", quality3 = "#003F87", quality4 = "#521A86",
+        quality5 = "#7E3A00",
+        tagCaster = "#113C72", tagPhysical = "#7A1D0F", tagTank = "#4C330F", tagEffect = "#1A5222", tagFire = "#852607",
+        tagFrost = "#0E4A75", tagNature = "#1F5410", tagShadow = "#42206C", tagArcane = "#6F185C", tagAll = "#5A4106",
+        tagDefault = "#16110E", tagDot = "#7A6B57",
+        skillOrange = "#723103", skillYellow = "#4F4100", skillGreen = "#134E10", skillGrey = "#4A4440",
+        standingRed = "#861812", standingOrange = "#763006", standingYellow = "#544500", standingGreen = "#16520F",
+        reqLevel = "#8F1B15",
+        barLabel = "#7E2418", barCheck = "#16110E",
         style = { grain = false, shine = false, caps = false, doubleRule = false, numerals = "arabic", labelShadow = 0,
-            boldStamps = false, darkDialogs = false },
+            boldStamps = false, darkDialogs = false, lightPanels = true },
     },
 }
 -- The order and names Settings shows.
@@ -188,7 +190,20 @@ function theme.QualityBorderColor(quality)
     return colors.divider[1], colors.divider[2], colors.divider[3]
 end
 
-function theme.ClassColor(classToken)
+-- Class names on a light theme's panels: the game's class colours (Priest white, Rogue yellow) don't read on
+-- paper, so each class gets a deep tone of its own hue that meets 4.5:1 on the side panels and rows.
+local PANEL_CLASS_COLORS = {
+    WARRIOR = "#5A3C1E", PALADIN = "#73244D", HUNTER = "#2D4C0F", ROGUE = "#4C4300", PRIEST = "#3E3E3E",
+    SHAMAN = "#003D82", MAGE = "#05485C", WARLOCK = "#383A8E", DRUID = "#703000",
+}
+for token, hex in pairs(PANEL_CLASS_COLORS) do PANEL_CLASS_COLORS[token] = Fill({}, hex) end
+
+-- onDark: the colour sits on something dark whatever the theme (the game's own dropdowns, menus and tooltips).
+function theme.ClassColor(classToken, onDark)
+    if theme.style.lightPanels and not onDark and PANEL_CLASS_COLORS[classToken or ""] then
+        local color = PANEL_CLASS_COLORS[classToken]
+        return color[1], color[2], color[3]
+    end
     local color = classToken and RAID_CLASS_COLORS and RAID_CLASS_COLORS[classToken]
     if color then return color.r, color.g, color.b end
     return colors.text[1], colors.text[2], colors.text[3]

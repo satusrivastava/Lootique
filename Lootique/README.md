@@ -104,7 +104,7 @@ The window comes in four themes, picked under **Settings → Display → Theme**
 - **Ledger** (the default) looks like an unrolled ledger scroll: the header and footer are wooden rollers with gold end caps, the item list sits on golden parchment with ruled lines and red-ink column rules, boss names read like chapter headings, and BiS ranks show as ink stamps. The side panels stay dark so the list stands out, and bosses are numbered I, II, III and on in dungeons and raids. The parchment grain is Blizzard's own art from the client.
 - **Slate** is plain and dark: flat charcoal, thin dividers, one gold accent, no texture, and bosses numbered 1, 2, 3.
 - **Midnight Ledger** keeps the ledger's rollers, Roman numerals, double rules and stamps, on dark leather instead of bright parchment.
-- **Linen** is plain and light: warm white rows, tan side panels and a dark header and footer, with no texture.
+- **Linen** is plain and light: soft paper rows, tan side panels and a dark header and footer, with no texture. Every text colour stands out at least 4.5 to 1 from what it sits on.
 
 Every theme is drawn from plain colours, so the themes add no images. The game's own buttons, dropdowns and tickboxes look the same in every theme. The **Lootique** wordmark in the header is set in Morpheus, the game's own storybook font.
 
