@@ -594,8 +594,8 @@ function addon.CreateBrowserFilterBar(parent, onChange, usableKinds)
     bar.sync = sync
     sync:SetFrameLevel(parent:GetFrameLevel() + 3)
     addon.theme.SetTextColor(sync.label, addon.theme.colors.barCheck)
-    addon.theme.SetTip(sync, "Sync filters between Browse and Recommended", "Ticked: the Browse tabs, search and"
-        .. " By Class & Spec all use the same filters. Unticked: By Class & Spec keeps its own.", "ANCHOR_TOP")
+    addon.theme.SetTip(sync, "Sync filters between Browse and Recommended", "Tick this to use the same filters"
+        .. " everywhere. Leave it off if you want different ones in By Class & Spec.", "ANCHOR_TOP")
     local syncLabels = {
         browse = { "Sync filters with Recommended", "Sync with Recommended", "Sync filters", "Sync" },
         spec = { "Sync filters with Browse", "Sync with Browse", "Sync filters", "Sync" },

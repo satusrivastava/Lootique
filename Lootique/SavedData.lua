@@ -2,7 +2,7 @@ local _, addon = ...
 
 -- Saved data -------------------------------------------------------------------------------------
 -- Every saved table carries a schema version, so later changes to its shape migrate once, in order.
-local SCHEMA_VERSION = 10
+local SCHEMA_VERSION = 11
 
 -- 0.10.28 gave a few catalogs plain names. Saved items carry the name of the catalog (and page) they came
 -- from, so the old names are swapped on every list: this character's, the alts' copies and the custom lists.
@@ -119,8 +119,12 @@ function addon.MigrateWindowScale(settings)
     settings.windowScale = scale and math.abs(scale - 1) > 0.001 and scale or nil
 end
 
+-- True from the first login on a character that has no saved Lootique data. Other login handlers may read (and so
+-- create) the data before MigrateSavedData runs, so this is noted here, where it's made.
+local newCharacter = false
+
 function addon.GetCharacterData()
-    if type(LootiqueCharacterDB) ~= "table" then LootiqueCharacterDB = {} end
+    if type(LootiqueCharacterDB) ~= "table" then LootiqueCharacterDB, newCharacter = {}, true end
     return LootiqueCharacterDB
 end
 
@@ -197,6 +201,12 @@ function addon.MigrateSavedData()
         data.settings.upgradeArrows = nil
     end
     if version < 10 then addon.RenameSavedCollections(data.items) end
+    if version < 11 and not newCharacter then
+        -- 1.5.1: Midnight Ledger became the default theme. Ledger, the old default, was saved as nothing, so a
+        -- character that already used Lootique without another theme keeps Ledger.
+        if type(data.settings) ~= "table" then data.settings = {} end
+        if data.settings.theme == nil then data.settings.theme = "ledger" end
+    end
     local rosterVersion = tonumber(LootiqueRosterDB.version) or 0
     for _, profile in pairs(LootiqueRosterDB.characters) do
         if type(profile) == "table" then

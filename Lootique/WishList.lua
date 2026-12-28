@@ -130,6 +130,11 @@ local function EquippedText(slotKey)
         local ok, itemID = pcall(GetInventoryItemID, "player", slotID)
         if ok and itemID then
             local name = api.GetItemInfo(itemID)
+            if not name and GetInventoryItemLink then
+                -- Right after a login the item may not be loaded yet, but the link already carries its name.
+                name = (GetInventoryItemLink("player", slotID) or ""):match("%[(.-)%]")
+                if name == "" then name = nil end
+            end
             names[#names + 1] = name or ("item " .. itemID)
         end
     end

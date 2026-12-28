@@ -279,6 +279,9 @@ theme.themes = {
     { key = "blacklotus", label = "Black Lotus" },
 }
 
+-- What a character that has never picked a theme gets.
+theme.DEFAULT = "midnight"
+
 -- Colour tables are made once and filled in place, so anything that kept one sees the theme's value.
 theme.colors = {}
 local colors = theme.colors

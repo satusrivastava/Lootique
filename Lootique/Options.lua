@@ -81,9 +81,9 @@ local function CreateMinimapButton()
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
         GameTooltip:SetText(TITLE)
-        GameTooltip:AddLine("Left-click to open the Browser where you left it.", 1, 1, 1)
+        GameTooltip:AddLine("Left-click to open Lootique.", 1, 1, 1)
         GameTooltip:AddLine("Ctrl-click to open your wish list.", 1, 1, 1)
-        GameTooltip:AddLine("Right-click for settings. Drag to move.", 1, 1, 1)
+        GameTooltip:AddLine("Right-click for settings. Drag to move this button.", 1, 1, 1)
         GameTooltip:Show()
     end)
     button:SetScript("OnLeave", HideMinimapTooltip)
@@ -358,21 +358,21 @@ local function BuildSettings(content, skin)
 
     -- Display
     layout:Heading("Display")
-    layout:Check("Show minimap button", "Left-click opens the Browser, Ctrl-click your wish list, right-click"
-        .. " these settings. Drag it to move it.", "showMinimapButton", true, UpdateMinimapVisibility)
-    layout:Check("Open on the dungeon or raid you're in", "The minimap button and /lq show that place's loot, on the"
-        .. " wing you're in. Only the first time in each place, so pages you pick stay put.",
+    layout:Check("Show minimap button", "Left-click opens Lootique, Ctrl-click opens your wish list and"
+        .. " right-click opens these settings. You can drag it around the minimap.", "showMinimapButton", true, UpdateMinimapVisibility)
+    layout:Check("Open on the dungeon or raid you're in", "The first time you use the minimap button or /lq in an"
+        .. " instance, you'll see the loot for it. After that, Lootique opens on your last page.",
         "openInstance", true)
-    layout:Check("Lock the window", "Stops the Lootique window from being dragged or resized by accident.",
+    layout:Check("Lock the window", "You can't move or resize the Lootique window while this is on.",
         "lockWindow", false, addon.ApplyWindowLock)
-    layout:Check("Close with Esc", "Pressing Esc closes the Lootique window.", "closeOnEscape", true,
+    layout:Check("Close with Esc", "Turn this off if you want Lootique to stay open when you press Esc.", "closeOnEscape", true,
         addon.ApplyCloseOnEscape)
     layout:Label("Keybind", LEFT + 4)
     local keybind = layout:Label("", LEFT + 110)
     table.insert(layout.refreshers, function() keybind:SetText(addon.GetToggleKeyText() or "Not set") end)
     layout:Space(24)
-    layout:Help("Opens and closes Lootique where you last left it. Change it in the game's Options, under"
-        .. " Keybindings > Lootique.")
+    layout:Help("Opens and closes Lootique. You can change the key in the game's Options, under Keybindings"
+        .. " > Lootique.")
     -- Theme and font: picked from a list. A new theme needs a reload, so it asks first.
     layout:Label("Theme", LEFT + 4)
     local themePicker = Dropdown(content, 170, function()
@@ -392,8 +392,7 @@ local function BuildSettings(content, skin)
     themePicker:SetPoint("TOPLEFT", LEFT + 110, layout.y)
     table.insert(layout.refreshers, themePicker.Update)
     layout:Space(30)
-    layout:Help("Ledger is the original parchment look, Linen is plain and light, and Herbarium is green. The others"
-        .. " are dark, and Black Lotus is the darkest. Switching reloads your interface.")
+    layout:Help("Changes how the Lootique window looks. Your UI reloads when you switch.")
     layout:Label("Font", LEFT + 4)
     local fontPicker = Dropdown(content, 170, function()
         local key = addon.GetFont()
@@ -415,9 +414,8 @@ local function BuildSettings(content, skin)
     fontPicker:SetPoint("TOPLEFT", LEFT + 110, layout.y)
     table.insert(layout.refreshers, fontPicker.Update)
     layout:Space(30)
-    layout:Help("The lettering in the Lootique window. Noto Sans is clean and plain, Atkinson Hyperlegible is made"
-        .. " to be easy to read, Alegreya is a book font and Arial Narrow is the game's chat font. The \"Lootique\""
-        .. " title keeps its own.")
+    layout:Help("Changes the font in the Lootique window. If you find the text hard to read, try Atkinson"
+        .. " Hyperlegible.")
     -- Window scale, text size and window size: numbers to type in, or nudge with - and +.
     local minScale, maxScale = addon.GetWindowScaleRange()
     layout:Label("Window scale", LEFT + 4)
@@ -426,8 +424,8 @@ local function BuildSettings(content, skin)
     scale:SetPoint("TOPLEFT", LEFT + 110, layout.y)
     table.insert(layout.refreshers, scale.Sync)
     layout:Space(28)
-    layout:Help(("Makes everything in the Lootique window bigger or smaller, from %d%% to %d%%. Type a number or use"
-        .. " - and +."):format(math.floor(minScale * 100 + 0.5), math.floor(maxScale * 100 + 0.5)))
+    layout:Help(("Makes the whole window bigger or smaller (%d%% to %d%%).")
+        :format(math.floor(minScale * 100 + 0.5), math.floor(maxScale * 100 + 0.5)))
     local minText, maxText = addon.GetTextSizeRange()
     layout:Label("Text size", LEFT + 4)
     local textSize = NumberField(content, skin, 40, function() return math.floor(addon.GetTextSize() * 100 + 0.5) end,
@@ -435,8 +433,8 @@ local function BuildSettings(content, skin)
     textSize:SetPoint("TOPLEFT", LEFT + 110, layout.y)
     table.insert(layout.refreshers, textSize.Sync)
     layout:Space(28)
-    layout:Help(("Makes the text in the Lootique window bigger or smaller, from %d%% to %d%%, on top of the window"
-        .. " scale."):format(math.floor(minText * 100 + 0.5), math.floor(maxText * 100 + 0.5)))
+    layout:Help(("Makes just the text bigger or smaller (%d%% to %d%%).")
+        :format(math.floor(minText * 100 + 0.5), math.floor(maxText * 100 + 0.5)))
     layout:Label("Window size", LEFT + 4)
     layout:Label("Width", LEFT + 110)
     local width = NumberField(content, skin, 44, function() return (addon.GetWindowSize()) end,
@@ -454,8 +452,8 @@ local function BuildSettings(content, skin)
     table.insert(layout.refreshers, page.SyncWindow)
     layout:Space(28)
     local _, _, minWidth, minHeight = addon.GetWindowSize()
-    layout:Help(("The window's width and height (at least %d by %d, at most your screen). You can also drag its"
-        .. " bottom-right corner. Lootique remembers the size for this character."):format(minWidth, minHeight))
+    layout:Help(("You can also drag the bottom-right corner of the window. The smallest it goes is %d x %d.")
+        :format(minWidth, minHeight))
     layout:Buttons({
         { text = "Reset window size and position", width = 210, onClick = function() addon.ResetWindowPosition() end },
         { text = "Reset minimap position", onClick = function()
@@ -466,41 +464,41 @@ local function BuildSettings(content, skin)
 
     -- Item tooltips
     layout:Heading("Item tooltips")
-    local tooltipLine = layout:Check("Show your lists in item tooltips", "Adds a Lootique line to any item"
-        .. " that one of your lists still needs, and names the lists. Items you already have get no line.",
+    local tooltipLine = layout:Check("Show your lists in item tooltips", "Hover over an item to see which of your"
+        .. " lists it's on. Items you've already ticked off don't show this.",
         "tooltipLine", true)
-    layout:Check("Include your other characters", "Also names your alts whose lists still need the item.",
+    layout:Check("Include your other characters", "Shows which of your alts still need the item too.",
         "tooltipAlts", true, nil, tooltipLine)
-    layout:Check("Show how your spec's guide ranks it", "Adds a Lootique line such as \"BiS for Fury\" to gear your"
-        .. " spec's best-in-slot guide ranks, wherever you see it: loot rolls, the Auction House, links in chat.",
+    layout:Check("Show BiS ranks in item tooltips", "Adds a line like \"BiS for Fury\" if the item is in your spec's BiS"
+        .. " guide. Works on loot rolls, chat links and in the Auction House too.",
         "tooltipRank", true)
 
     -- Notes and hints in the Lootique window
     local function Redraw() if addon.RefreshList then addon.RefreshList() end end
     layout:Heading("Notes and hints")
-    layout:Check("Show guide stamps outside By Class & Spec", "BiS, Great, Good and Okay stamps from your spec's"
-        .. " guide on the Browse tabs, in search and on your lists. By Class & Spec always shows them.",
+    layout:Check("Show guide stamps outside By Class & Spec", "Shows the BiS, Great, Good and Okay stamps"
+        .. " when you browse, search or look at your lists. By Class & Spec always has them.",
         "guideStamps", true, Redraw)
-    layout:Check("Show BiS-PvP stamps", "Marks your spec's best PvP gear. PvE comes first: gear the guide ranks keeps"
-        .. " its own stamp and says \"BiS for PvP\" beside it.", "pvpStamps", true, Redraw)
-    layout:Check("Show PvP notes", "Adds \"Good for PvP: high Stamina\" to gear with lots of Stamina and stats your"
-        .. " spec uses.", "pvpNotes", true, Redraw)
-    layout:Check("Show spell school notes", "For Mages and Warlocks: gear that only helps one school of spells says"
-        .. " so, such as \"BiS for Fire\" or \"Frost spells only\".", "schoolNotes", true, Redraw)
+    layout:Check("Show BiS-PvP stamps", "Marks the best PvP gear for your spec. If an item already has a PvE stamp,"
+        .. " you'll see \"BiS for PvP\" next to it instead.", "pvpStamps", true, Redraw)
+    layout:Check("Show PvP notes", "Adds a \"Good for PvP: high Stamina\" note to gear with a lot of Stamina and stats"
+        .. " your spec uses.", "pvpNotes", true, Redraw)
+    layout:Check("Show spell school notes", "For Mages and Warlocks. Tells you when gear only helps one spell school,"
+        .. " like \"Frost spells only\".", "schoolNotes", true, Redraw)
 
     -- Wish list
     layout:Heading("Wish list")
-    layout:Check("Tick off items when you get them", "Checks your bags, bank and equipped gear for items on this"
-        .. " character's own list, with a private note in your chat window (only you see it).", "autoAcquired", true,
+    layout:Check("Tick off items when you get them", "When something on this character's list turns up in your bags,"
+        .. " bank or equipped gear, it gets ticked off. You'll see a chat message that only you can see.", "autoAcquired", true,
         function(checked)
             if checked and addon.ScanAcquired then addon.ScanAcquired() end
         end)
 
     -- Alerts
     layout:Heading("Alerts")
-    local dropAlert = layout:Check("Tell me when a wanted item drops", "Shows a private note in your chat window"
-        .. " (only you see it) when an item from your lists is in the loot you open or comes up for a roll. Alts"
-        .. " count only for items you can mail to them. Lootique never loots or rolls for you.", "dropAlert", true,
+    local dropAlert = layout:Check("Tell me when a wanted item drops", "You'll get a chat message when an item on your"
+        .. " lists is in the loot you open or up for a roll. Only you can see it. For your alts, this only covers"
+        .. " items you can mail to them. Lootique never loots or rolls for you.", "dropAlert", true,
         addon.UpdateAlertEvents)
     local sound = layout:Check("Play a sound", nil, "alertSound", false, nil, dropAlert)
     local soundPicker = Dropdown(content, 130, function()
@@ -533,9 +531,8 @@ local function BuildSettings(content, skin)
     end
     sound:HookScript("OnClick", sound.Shade)
     layout:Space(4)
-    layout:Check("Remind me when I enter a dungeon or raid", "Shows a private note in your chat window"
-        .. " (only you see it) with how many items on your lists drop there. Type /lq here inside to open that"
-        .. " place in the Browser.", "instanceReminder", true,
+    layout:Check("Remind me when I enter a dungeon or raid", "You'll get a chat message with how many items"
+        .. " on your lists drop there. Only you can see it. Type /lq here to open the loot page.", "instanceReminder", true,
         addon.UpdateAlertEvents)
 
     -- Data
@@ -546,7 +543,7 @@ local function BuildSettings(content, skin)
             SetStatus("Item data reloaded.")
         end },
     })
-    layout:Help("Reads item names, stats and the loot tables again. Your lists stay as they are.")
+    layout:Help("Try this if item names or stats are missing or look wrong. It won't change your lists.")
     layout:Buttons({
         { text = "Clear character wish list", onClick = function()
             if addon.HasCharacterItems() then
@@ -556,12 +553,12 @@ local function BuildSettings(content, skin)
             end
         end },
     })
-    layout:Help("Removes every saved item from this character's own list. Your other lists stay.")
+    layout:Help("Removes everything from this character's list. Your other lists aren't touched.")
     layout:Buttons({
         { text = "Reset settings", onClick = function() StaticPopup_Show(RESET_SETTINGS) end },
     })
-    layout:Help("Puts every option here back to how it started, for this character. Your lists,"
-        .. " filters and Browser pages stay as they are.")
+    layout:Help("Resets everything on this page to default for this character. Your lists and filters aren't"
+        .. " touched.")
     page.status = Text(content, skin, "status")
     page.status:SetPoint("TOPLEFT", LEFT + 2, layout.y)
     layout:Space(20)
@@ -587,7 +584,7 @@ end
 -- Popups shared by both pages.
 local function RegisterPopups()
     StaticPopupDialogs[SWITCH_THEME] = {
-        text = "Switch Lootique to the %s theme? This reloads your interface.",
+        text = "Switch Lootique to the %s theme? This will reload your UI.",
         button1 = RELOADUI or "Reload",
         button2 = CANCEL or "Cancel",
         OnAccept = function(_, key)
@@ -602,7 +599,7 @@ local function RegisterPopups()
         hideOnEscape = true,
     }
     StaticPopupDialogs[CLEAR_CHARACTER] = {
-        text = "Clear all saved items from this character's Lootique wish list?",
+        text = "Remove everything from this character's Lootique wish list? You can't undo this.",
         button1 = DELETE or "Delete",
         button2 = CANCEL or "Cancel",
         OnAccept = function()
@@ -614,7 +611,7 @@ local function RegisterPopups()
         hideOnEscape = true,
     }
     StaticPopupDialogs[RESET_SETTINGS] = {
-        text = "Put every Lootique setting back to how it started? Your lists stay as they are.",
+        text = "Reset all Lootique settings to default? Your lists won't change.",
         button1 = RESET or "Reset",
         button2 = CANCEL or "Cancel",
         OnAccept = function()
@@ -633,8 +630,13 @@ local function RegisterPopups()
             if addon.ScanAcquired then addon.ScanAcquired() end
             RefreshPages()
             SetStatus("Settings reset.")
-            -- Back to the Ledger theme: that one shows after a reload.
-            if addon.GetTheme() ~= theme.key then StaticPopup_Show(SWITCH_THEME, "Ledger", nil, "ledger") end
+            -- Back to the default theme: that one shows after a reload.
+            local default = addon.GetTheme()
+            if default ~= theme.key then
+                for _, option in ipairs(theme.themes) do
+                    if option.key == default then StaticPopup_Show(SWITCH_THEME, option.label, nil, default) end
+                end
+            end
         end,
         timeout = 0,
         whileDead = true,
@@ -698,8 +700,7 @@ function addon.CreateSettingsPage(parent)
     theme.Roller(footer)
     local note = theme.Label(footer, "Small", colors.rollerText)
     note:SetPoint("LEFT", 20, 0)
-    note:SetText("Changes apply at once (a new theme after a reload). The same settings are also in the game's"
-        .. " Options, under AddOns > Lootique.")
+    note:SetText("You can also find these settings in the game's Options, under AddOns > Lootique.")
 
     local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
     local page

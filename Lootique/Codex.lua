@@ -902,6 +902,18 @@ local function MaterialSource(itemID)
     return Name(data.materials[itemID])
 end
 
+-- A material's own name when the client hasn't loaded the item yet, so a menu never lists item numbers.
+local function MaterialName(itemID)
+    local name = ItemName(itemID)
+    if name then return name end
+    if not data.materialNames then
+        local names = {}
+        for id, stored in tostring(data.raw.materialNames or ""):gmatch("(%d+):([^;]+)") do names[tonumber(id)] = stored end
+        data.materialNames = names
+    end
+    return data.materialNames[itemID] or "Item " .. itemID
+end
+
 -- Searching -------------------------------------------------------------------------------------
 
 local function Includes(text, search)
@@ -1635,7 +1647,7 @@ local function ActionButton(row, frame, entryOf, describe)
             GameTooltip:AddLine("Click to remove it from the list.", 1, 1, 1, true)
         elseif state == "blocked" then
             GameTooltip:SetText("Another class's gear")
-            GameTooltip:AddLine("Choose a custom list under Add to, at the bottom right, to save it.", 1, 1, 1, true)
+            GameTooltip:AddLine("Your class can't use this. To save it for someone else, pick a custom list under Add to, bottom right.", 1, 1, 1, true)
         else
             GameTooltip:SetText("Add to " .. listName)
             if describe then GameTooltip:AddLine(describe(row, entry), 1, 1, 1, true) end
@@ -1682,7 +1694,7 @@ local function BuildCells(row)
         Toggle(element)
     end
     local function Hint()
-        GameTooltip:AddLine("Click for where to get it and what it needs.", 0.25, 1, 0.25, true)
+        GameTooltip:AddLine("Click to see where to get it and what you need.", 0.25, 1, 0.25, true)
         GameTooltip:Show()
     end
 
@@ -1723,7 +1735,7 @@ local function BuildCells(row)
             local first, second = self.first:GetText(), self.second:GetText()
             GameTooltip:SetText(first or "")
             if second and second ~= "" then GameTooltip:AddLine(second, 1, 1, 1, true) end
-            GameTooltip:AddLine("Click for where else to get the recipe.", 0.25, 1, 0.25, true)
+            GameTooltip:AddLine("Click to see where else you can get it.", 0.25, 1, 0.25, true)
             GameTooltip:Show()
             return
         end
@@ -1738,7 +1750,7 @@ local function BuildCells(row)
         if #lines == 0 then lines[1] = (CraftSource(craft)) end
         for index = 1, math.min(#lines, 8) do GameTooltip:AddLine(lines[index], 1, 1, 1, true) end
         if #lines > 8 then GameTooltip:AddLine("+" .. (#lines - 8) .. " more lines", 0.73, 0.73, 0.73) end
-        GameTooltip:AddLine("Click for everything.", 0.25, 1, 0.25)
+        GameTooltip:AddLine("Click to see it all.", 0.25, 1, 0.25)
         GameTooltip:Show()
     end)
 
@@ -1994,7 +2006,7 @@ local function BuildGather(row)
         for index in ipairs(find.zones) do zones[index] = ZoneText(find, index, true) end
         if #zones > 0 then GameTooltip:AddLine("Found in " .. table.concat(zones, ", "), 1, 1, 1, true) end
         if find.chances and find.profession == "Fishing" then
-            GameTooltip:AddLine("How often each zone gives it, and (the skill the zone needs).", 0.7, 0.7, 0.7, true)
+            GameTooltip:AddLine("The percentage is your chance to get it. The number in brackets is the skill you need there.", 0.7, 0.7, 0.7, true)
         end
         if find.note then GameTooltip:AddLine(find.note, 0.25, 1, 0.25, true) end
         GameTooltip:Show()
@@ -2218,7 +2230,7 @@ function codex.CreateHeader(parent)
         codex.SetSort(nil)
         if header.onSort then header.onSort() end
     end)
-    theme.SetTip(reset, "Reset sort", "Back to sorting by skill, lowest first.")
+    theme.SetTip(reset, "Reset sort", "Put the list back in order by skill, lowest first.")
     header.reset = reset
 
     -- mode is "crafting", "gather", or nil to hide the header.
@@ -2292,7 +2304,7 @@ local function ProfessionMaterials()
         if not seen[id] then ids[#ids + 1] = id end
     end
     local names = {}
-    for _, id in ipairs(ids) do names[id] = ItemName(id) or ("Item " .. id) end
+    for _, id in ipairs(ids) do names[id] = MaterialName(id) end
     table.sort(ids, function(a, b)
         if names[a] ~= names[b] then return names[a] < names[b] end
         return a < b
@@ -2356,11 +2368,11 @@ function codex.CreateFilterBar(parent, onChange)
         end
     end
     local definitions = {
-        { key = "tiers", label = "Skill tier", width = 100, tip = "The skill level you learn the recipe at.",
+        { key = "tiers", label = "Skill tier", width = 100, tip = "The skill you need to learn it.",
             build = function(root, filters) AddOptions(root, filters.tiers, TIERS, ProfessionOptions().tiers) end },
-        { key = "tiers", label = "Skill tier", width = 100, gather = true, tip = "The skill level you need to gather it.",
+        { key = "tiers", label = "Skill tier", width = 100, gather = true, tip = "The skill you need to gather it.",
             build = function(root, filters) AddOptions(root, filters.tiers, TIERS, GatherTiers()) end },
-        { key = "zones", label = "Found in", width = 110, gather = true, tip = "Finds in any of the ticked zones.",
+        { key = "zones", label = "Found in", width = 110, gather = true, tip = "Tick the zones you want to gather in.",
             build = function(root, filters)
                 for _, name in ipairs(GatherZones()) do
                     root:CreateCheckbox(name, function() return filters.zones[name] == true end, function()
@@ -2369,14 +2381,14 @@ function codex.CreateFilterBar(parent, onChange)
                     end)
                 end
             end },
-        { key = "learn", label = "Learned from", width = 112, tip = "How the recipe is learned or found.",
+        { key = "learn", label = "Learned from", width = 112, tip = "Trainer, vendor, drop, quest and so on.",
             build = function(root, filters) AddOptions(root, filters.learn, LEARN, ProfessionOptions().learn) end },
         { key = "binds", label = "Binding", width = 84,
-            tip = "Whether the recipe item can be traded or is Bind on Pickup.",
+            tip = "See recipes you can buy or trade, or ones that bind to you.",
             build = function(root, filters) AddOptions(root, filters.binds, BINDS, ProfessionOptions().binds) end },
-        { key = "makes", label = "Makes", width = 84, tip = "What kind of thing the craft makes.",
+        { key = "makes", label = "Makes", width = 84, tip = "Tick what you want to make.",
             build = function(root, filters) AddOptions(root, filters.makes, MAKES, ProfessionOptions().makes) end },
-        { key = "materials", label = "Uses material", width = 120, tip = "Crafts that use any of the ticked materials.",
+        { key = "materials", label = "Uses material", width = 120, tip = "Got materials to use up? Tick them to see what uses them.",
             build = function(root, filters)
                 local ids, names = ProfessionMaterials()
                 for _, id in ipairs(ids) do
@@ -2388,7 +2400,7 @@ function codex.CreateFilterBar(parent, onChange)
                 end
             end },
         { key = "known", label = "Known", width = 84,
-            tip = "Recipes you know. Open your profession window once so Lootique can read them.",
+            tip = "See what you know, or what you're missing. Open your profession window once first.",
             build = function(root, filters)
                 local function Pick(value)
                     return function() return filters.known == value end, function()

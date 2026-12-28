@@ -315,16 +315,16 @@ function addon.GetTheme()
     for _, option in ipairs(theme.themes) do
         if option.key == key then return key end
     end
-    return "ledger"
+    return theme.DEFAULT
 end
 
 function addon.ApplyTheme()
     theme.SetPalette(addon.GetTheme())
 end
 
--- Saves a theme. Returns true when it differs from the one on screen, so a reload is needed to see it.
+-- Saves a theme, the default one too, so a pick stays put if the default ever changes. Returns true when it differs from the one on screen, so a reload is needed to see it.
 function addon.SetTheme(key)
-    addon.GetPreferences().theme = key ~= "ledger" and key or nil
+    addon.GetPreferences().theme = key
     return addon.GetTheme() ~= theme.key
 end
 
@@ -1781,8 +1781,8 @@ local function BuildRow(row)
             end
             if self:IsEnabled() then
                 local sources = row.item.sources
-                GameTooltip:AddLine((#pages > 1 or sources and #sources > 1) and "Click to choose a source."
-                    or "Click to browse this source.", 1, 1, 1)
+                GameTooltip:AddLine((#pages > 1 or sources and #sources > 1) and "There's more than one way to get it. Click to pick one."
+                    or "Click to see everything from here.", 1, 1, 1)
             end
             GameTooltip:Show()
             return
@@ -1791,18 +1791,18 @@ local function BuildRow(row)
         GameTooltip:SetText(collection ~= "" and collection or "Loot source")
         GameTooltip:AddLine(row.item.source, 1, 1, 1, true)
         if row.item.referenceOnly then
-            GameTooltip:AddLine("Listed: it's on a list here for reference, such as a set, a chest or an event, and doesn't drop from this boss.", 0.94, 0.86, 0.70, true)
+            GameTooltip:AddLine("This boss doesn't drop it. It's part of a set, a chest or an event here.", 0.94, 0.86, 0.70, true)
         end
         local reward = row.item.questReward
         if reward then
             GameTooltip:AddLine(reward.quest .. SEPARATOR .. reward.token, 0.94, 0.86, 0.70, true)
-            GameTooltip:AddLine("Choose one reward at turn-in.", 1, 1, 1, true)
+            GameTooltip:AddLine("You pick one reward when you hand it in.", 1, 1, 1, true)
         elseif row.item.fromToken then
             local tokenName = api.GetItemInfo(row.item.fromToken)
             GameTooltip:AddLine("Comes from " .. (tokenName or "a token") .. ".", 0.94, 0.86, 0.70, true)
         end
         local sources = row.item.sources
-        GameTooltip:AddLine(sources and #sources > 1 and "Click to choose a source." or "Click to browse this source.", 1, 1, 1)
+        GameTooltip:AddLine(sources and #sources > 1 and "There's more than one way to get it. Click to pick one." or "Click to see everything from here.", 1, 1, 1)
         GameTooltip:Show()
     end)
     row.sourceButton:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -1856,7 +1856,7 @@ local function BuildRow(row)
         if row.stampOwner then note = note .. " " .. row.stampOwner end
         if note ~= "" then GameTooltip:AddLine(note, 1, 1, 1, true) end
         if not columnByKey.source.shown and addon.collections.HasPages(row.item) then
-            GameTooltip:AddLine(#addon.collections.Pages(row.item) > 1 and "Click to choose a source." or "Click to browse this source.",
+            GameTooltip:AddLine(#addon.collections.Pages(row.item) > 1 and "There's more than one way to get it. Click to pick one." or "Click to see everything from here.",
                 0.92, 0.79, 0.58)
         end
         if showingList and not viewedCharacter then GameTooltip:AddLine("Click to edit your note.", 0.92, 0.79, 0.58) end
@@ -1918,7 +1918,7 @@ local function BuildRow(row)
             GameTooltip:SetText("Add to " .. listName)
         else
             GameTooltip:SetText("Another class's gear")
-            GameTooltip:AddLine("Choose a custom list under Add to, at the bottom right, to save it.", 1, 1, 1, true)
+            GameTooltip:AddLine("Your class can't use this. To save it for someone else, pick a custom list under Add to, bottom right.", 1, 1, 1, true)
         end
         GameTooltip:Show()
     end)
@@ -1949,7 +1949,7 @@ local function BuildRow(row)
         end
         MenuUtil.CreateContextMenu(row, function(_, menu)
             local name = api.GetItemInfo(entry.id)
-            menu:CreateTitle(name or ("Item " .. entry.id))
+            menu:CreateTitle(name or row.name:GetText())
             local targets = Targets()
             local function AddTargets(submenu, move)
                 if #targets == 0 then
@@ -3474,9 +3474,14 @@ local function BuildExportText()
         if aName ~= bName then return aName < bName end
         return a.id < b.id
     end)
+    local missing = false
     local lines = { "Lootique" .. SEPARATOR .. ActiveListName() }
     for _, entry in ipairs(rows) do
         local details = ReadItemDetails(entry.id)
+        if not details then
+            RequestItem(entry.id)
+            missing = missing or requested[entry.id] == "pending"
+        end
         local name = details and details.name or ("Item " .. entry.id)
         local origin = addon.collections.Origin(entry)
         local source, place = entry.source, CollectionName(entry)
@@ -3486,7 +3491,15 @@ local function BuildExportText()
             entry.acquired and "x" or " ", name, source, entry.id)
         if type(entry.note) == "string" and entry.note ~= "" then lines[#lines + 1] = "    " .. entry.note end
     end
-    return table.concat(lines, "\n")
+    return table.concat(lines, "\n"), missing
+end
+
+-- Fills the export box. Items the client hasn't loaded yet show their number until their names arrive, when the
+-- item event below runs this again.
+function windowFit.FillExport()
+    exportDialog.text, exportDialog.missing = BuildExportText()
+    exportDialog.input:SetText(exportDialog.text)
+    exportDialog.input:HighlightText()
 end
 
 local function OpenExportDialog()
@@ -3520,11 +3533,9 @@ local function OpenExportDialog()
         scroll:SetScrollChild(input)
         dialog.input = input
     end
-    exportDialog.text = BuildExportText()
-    exportDialog.input:SetText(exportDialog.text)
     exportDialog:Show()
     exportDialog.input:SetFocus()
-    exportDialog.input:HighlightText()
+    windowFit.FillExport()
 end
 
 -- View switching --------------------------------------------------------------------------------
@@ -3740,7 +3751,7 @@ function windowFit.CreateGrip()
     grip:SetScript("OnEnter", function(self)
         OwnTooltip(self)
         GameTooltip:SetText("Drag to resize")
-        GameTooltip:AddLine("Settings can put it back to its default size.", 1, 1, 1, true)
+        GameTooltip:AddLine("Too big or too small? Reset the size in Settings.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     grip:SetScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -4148,10 +4159,10 @@ do
             GameTooltip:AddDoubleLine("Search tag:crit", "Gear with that stat", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("Search pvp", "Gear good for PvP", 1, 0.82, 0, 1, 1, 1)
             GameTooltip:AddDoubleLine("/lq here", "Open the dungeon you're in", 1, 0.82, 0, 1, 1, 1)
-            GameTooltip:AddLine("Pick Pre-raid, MC, BWL, AQ or Naxx in By Class & Spec to follow that stage's guides.", 1, 1, 1, true)
-            GameTooltip:AddLine("Picks are for PvE first. A dark BiS-PvP stamp marks your spec's best PvP gear, and other gear"
-                .. " with lots of Stamina says \"Good for PvP\" in its note.", 1, 1, 1, true)
-            GameTooltip:AddLine("Turn stamps and these notes on or off in Settings, under Notes and hints.", 1, 1, 1, true)
+            GameTooltip:AddLine("Not in Naxx yet? In By Class & Spec, pick the stage you're at to see what's best for you right now.", 1, 1, 1, true)
+            GameTooltip:AddLine("Stamps show the best PvE gear. If you PvP, look for the dark BiS-PvP stamp, or \"Good for PvP\" in"
+                .. " the notes.", 1, 1, 1, true)
+            GameTooltip:AddLine("Don't want the stamps or notes? Turn them off in Settings.", 1, 1, 1, true)
             GameTooltip:Show()
         end
         help = theme.CreateTab(header, "?", "Tab", ShowHelp, "roller")
@@ -4192,10 +4203,10 @@ do
         search:HookScript("OnEnter", function(self)
             OwnTooltip(self)
             GameTooltip:SetText("Search")
-            GameTooltip:AddLine("Type part of an item name, a stat, a boss, a place or a note.", 1, 1, 1, true)
-            GameTooltip:AddLine("tag:crit finds gear with that exact tag.", 1, 1, 1, true)
-            GameTooltip:AddLine("stat:stamina finds gear whose biggest bonus is Stamina.", 1, 1, 1, true)
-            GameTooltip:AddLine("An item ID finds that one item.", 1, 1, 1, true)
+            GameTooltip:AddLine("Type a few letters of an item, a stat, a boss or a place.", 1, 1, 1, true)
+            GameTooltip:AddLine("tag:crit shows gear with crit on it.", 1, 1, 1, true)
+            GameTooltip:AddLine("stat:stamina shows gear that's mostly Stamina.", 1, 1, 1, true)
+            GameTooltip:AddLine("Got an item ID? That works too.", 1, 1, 1, true)
             GameTooltip:Show()
         end)
         search:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -4215,8 +4226,8 @@ do
         end)
         window.searchScope = searchScope
         theme.SetTextColor(searchScope.label, colors.rollerLabel)
-        theme.SetTip(searchScope, "Search everywhere", "Ticked: search looks through every Browser tab at once,"
-            .. " professions included. Unticked: it only searches the page you have open.")
+        theme.SetTip(searchScope, "Search everywhere", "Tick this to search every tab at once, even professions."
+            .. " Leave it off to search just the page you're on.")
         searchScope:SetPoint("RIGHT", search, "LEFT", -(searchScope.label:GetStringWidth() + 18), 0)
     end
 
@@ -4285,7 +4296,7 @@ do
             button:HookScript("OnEnter", function(self)
                 OwnTooltip(self)
                 GameTooltip:SetText(stage.key == "pre" and "Pre-raid gear" or (stage.name .. " gear"))
-                GameTooltip:AddLine("Stamps and picks follow your spec's guide for this stage.", 1, 1, 1, true)
+                GameTooltip:AddLine("See the best gear for your spec at this stage.", 1, 1, 1, true)
                 GameTooltip:Show()
             end)
             button:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -4356,8 +4367,8 @@ do
         viewAsMenu:HookScript("OnEnter", function(self)
             OwnTooltip(self)
             GameTooltip:SetText("View as")
-            GameTooltip:AddLine("Browse the loot as another class and spec: which gear it can equip, and its stamps and"
-                .. " notes. Your wish list stays about your own character.", 1, 1, 1, true)
+            GameTooltip:AddLine("Looking up gear for an alt or a friend? Pick their class and spec to see what's good for"
+                .. " them. Your wish list won't change.", 1, 1, 1, true)
             GameTooltip:Show()
         end)
         viewAsMenu:HookScript("OnLeave", function(self) if tooltipOwner == self then HideTooltip() end end)
@@ -4464,7 +4475,7 @@ do
         panel.newList = theme.CreateButton(panel, "New list", 76, 22)
         panel.newList:SetPoint("TOPRIGHT", -10, -8)
         panel.newList:SetScript("OnClick", function() OpenListNamePrompt() end)
-        theme.SetTip(panel.newList, "New list", "Make a custom list of your own, such as for a second spec or a friend.")
+        theme.SetTip(panel.newList, "New list", "Start another list, like one for your off spec or a friend.")
         panel.empty = theme.Label(panel, "Small", colors.secondary)
         panel.empty:SetPoint("TOPLEFT", 12, -44)
         panel.empty:SetPoint("TOPRIGHT", -12, -44)
@@ -4557,9 +4568,9 @@ do
         end)
         header.forget = theme.CreateButton(header, "Forget", 80, 24)
         header.forget:SetPoint("RIGHT", header.export, "LEFT", -8, 0)
-        theme.SetTip(header.export, "Export", "Shows this list as text you can copy and paste anywhere.")
-        theme.SetTip(header.forget, "Forget", "Takes this character off your Alts list. It comes back the next time"
-            .. " they log in.")
+        theme.SetTip(header.export, "Export", "Get this list as text you can copy and paste.")
+        theme.SetTip(header.forget, "Forget", "Take this character off your Alts list. Log in on them again and"
+            .. " they'll be back.")
         header.forget:SetScript("OnClick", function()
             local profile, key = ViewedProfile(), viewedCharacter
             if not profile then return end
@@ -4597,9 +4608,9 @@ do
         end)
         header.progressToggle:SetPoint("TOPLEFT", 0, -48)
         local progressTips = {
-            all = "Show every item on the list.",
-            needed = "Show only items you still need.",
-            acquired = "Show only items you've ticked off.",
+            all = "Everything on this list.",
+            needed = "Just what you still need.",
+            acquired = "Just what you've ticked off.",
         }
         for _, button in ipairs(header.progressToggle.buttons) do
             theme.SetTip(button, button:GetText(), progressTips[button.key])
@@ -4616,8 +4627,8 @@ do
         header.viewToggle:SetPoint("LEFT", header.viewLabel, "RIGHT", 8, 0)
         local viewTips = {
             list = "Everything in one list.",
-            source = "Grouped by dungeon, raid or catalog, then by boss.",
-            slot = "Grouped by slot, with what you wear there now.",
+            source = "Grouped by where it drops, so you know what to run.",
+            slot = "Grouped by slot, next to what you're wearing now.",
         }
         for _, button in ipairs(header.viewToggle.buttons) do
             theme.SetTip(button, button:GetText(), viewTips[button.key])
@@ -4713,8 +4724,7 @@ do
             sort.key, sort.ascending = DefaultSortKey(), false
             ChangeFilters()
         end)
-        theme.SetTip(reset, "Reset sort", "Back to the usual order: best picks first in By Class & Spec, highest item"
-            .. " level first everywhere else.")
+        theme.SetTip(reset, "Reset sort", "Put the list back in its normal order, with the best gear at the top.")
         window.resetSort = reset
 
         -- The crafting codex's own columns, in place of the item columns on a profession's page.
@@ -4755,8 +4765,7 @@ do
             root:SetScrollMode(320)
         end)
 
-        theme.SetTip(destination, "Add to", "The list the + buttons save to: your character's list or one of your custom"
-            .. " lists.", "ANCHOR_TOP")
+        theme.SetTip(destination, "Add to", "Pick which list the + buttons save to.", "ANCHOR_TOP")
 
         local picks = CreateFrame("DropdownButton", nil, footer, "WowStyle1DropdownTemplate")
         window.picks = picks
@@ -4775,12 +4784,12 @@ do
         window.hideSaved = theme.CreateCheck(footer, "Hide saved", addon.SetHideSaved)
         window.hideSaved:SetPoint("RIGHT", destination, "LEFT", -96, 0)
         theme.SetTextColor(window.hideSaved.label, colors.rollerLabel)
-        theme.SetTip(window.hideSaved, "Hide saved", "Hides items already saved to the list picked under Add to.",
+        theme.SetTip(window.hideSaved, "Hide saved", "Hide gear you've already saved to the list under Add to.",
             "ANCHOR_TOP")
         window.hideAcquired = theme.CreateCheck(footer, "Hide acquired", addon.SetHideAcquired)
         theme.SetTextColor(window.hideAcquired.label, colors.rollerLabel)
-        theme.SetTip(window.hideAcquired, "Hide acquired", "Hides items this character already has: in your bags, bank"
-            .. " or gear, or ticked off on your own list.", "ANCHOR_TOP")
+        theme.SetTip(window.hideAcquired, "Hide acquired", "Hide gear you already have on you, in your bags or in"
+            .. " your bank, and anything you've ticked off your list.", "ANCHOR_TOP")
         -- Ticked by default. Unticked, catalogs and search also show gear and sets for other classes.
         window.classOnly = theme.CreateCheck(footer, "Class equippable only", function(checked)
             -- Ticked is the default, so only the unticked state is saved.
@@ -4798,8 +4807,7 @@ do
         theme.SetTip(window.classOnly, "Class equippable only", function(self)
             local who = self.className
             who = who and who ~= "your class" and ("a " .. who) or "your class"
-            return "Ticked: hides gear " .. who .. " can't equip: the wrong armor type, "
-                .. "weapons it can't use, and items or set pieces made for other classes. Untick to see every item."
+            return "Only show gear " .. who .. " can equip. Untick it to see everything."
         end, "ANCHOR_TOP")
         picks:SetPoint("RIGHT", window.hideAcquired, "LEFT", -16, 0)
     end
@@ -5075,6 +5083,7 @@ events:SetScript("OnEvent", function(_, _, itemID, success)
     C_Timer.After(rebuild and TIMING.REDRAW_SECONDS or TIMING.ROW_REDRAW_SECONDS, function()
         refreshPending = false
         if not window:IsShown() then return end
+        if exportDialog and exportDialog:IsShown() and exportDialog.missing then windowFit.FillExport() end
         if rebuild or window.rebuildPending then
             window.rebuildPending = nil
             Refresh(true)
