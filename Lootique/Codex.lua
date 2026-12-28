@@ -80,7 +80,6 @@ local LEARN_BY_SOURCE = {
 }
 local BINDS = {
     { key = "tradeable", name = "Tradeable recipe" }, { key = "bop", name = "Bind on Pickup recipe" },
-    { key = "none", name = "No recipe item" },
 }
 local MAKES = {
     { key = "gear", name = "Gear" }, { key = "bags", name = "Bags & quivers" }, { key = "consumable", name = "Consumables" },
@@ -584,6 +583,8 @@ function codex.GetFilters()
     for _, key in ipairs(FILTER_KEYS) do
         if type(filters[key]) ~= "table" then filters[key] = {} end
     end
+    -- 1.4.3 and earlier: "No recipe item" said the same as Learned from Trainer, Quest or Starts known.
+    filters.binds.none = nil
     if type(filters.zones) ~= "table" then filters.zones = {} end
     if filters.known ~= "known" and filters.known ~= "unknown" then filters.known = nil end
     return filters
@@ -1891,7 +1892,7 @@ local function FillCaptions(row, element)
     if not bar then
         bar = CreateFrame("Frame", nil, row)
         bar:SetAllPoints()
-        theme.Fill(bar, colors.columnHeader)
+        theme.Surface(bar, "columnHeader")
         bar.labels, bar.rules = {}, {}
         for index = 1, 4 do
             bar.labels[index] = theme.Label(bar, "Small", colors.columnText)
@@ -2173,7 +2174,7 @@ local HEADER_COLUMNS = {
 function codex.CreateHeader(parent)
     local header = CreateFrame("Frame", nil, parent)
     header:SetHeight(24)
-    theme.Fill(header, colors.columnHeader)
+    theme.Surface(header, "columnHeader")
     theme.DoubleRule(header, colors.columnRule)
     header.rules = {}
     for index = 1, 4 do
@@ -2299,6 +2300,24 @@ local function ProfessionMaterials()
     return ids, names
 end
 
+-- The skill tiers, sources, bindings and kinds of product the open profession has.
+local function ProfessionOptions()
+    local options = { tiers = {}, learn = {}, binds = {}, makes = {} }
+    for _, craft in ipairs(codex.current and ReadCrafts(codex.current) or {}) do
+        options.tiers[TierOf(craft.learn)] = true
+        options.binds[BindKind(craft)] = true
+        options.makes[data.makes[craft.section] or "other"] = true
+        for kind in pairs(LearnKinds(craft)) do options.learn[kind] = true end
+    end
+    return options
+end
+
+local function GatherTiers()
+    local tiers = {}
+    for _, find in ipairs(codex.currentGather and codex.currentGather.finds or {}) do tiers[TierOf(find.skill)] = true end
+    return tiers
+end
+
 -- The zones the open gathering page's finds are in, by name.
 local function GatherZones()
     local names, seen = {}, {}
@@ -2325,19 +2344,22 @@ function codex.CreateFilterBar(parent, onChange)
         bar:UpdateLabels()
         onChange()
     end
-    local function AddOptions(root, selection, options)
+    -- `present` holds the options the open profession has; one that is still ticked from another stays in the menu.
+    local function AddOptions(root, selection, options, present)
         for _, option in ipairs(options) do
-            root:CreateCheckbox(option.name, function() return selection[option.key] == true end, function()
-                selection[option.key] = not selection[option.key] or nil
-                Changed()
-            end)
+            if not present or present[option.key] or selection[option.key] then
+                root:CreateCheckbox(option.name, function() return selection[option.key] == true end, function()
+                    selection[option.key] = not selection[option.key] or nil
+                    Changed()
+                end)
+            end
         end
     end
     local definitions = {
         { key = "tiers", label = "Skill tier", width = 100, tip = "The skill level you learn the recipe at.",
-            build = function(root, filters) AddOptions(root, filters.tiers, TIERS) end },
+            build = function(root, filters) AddOptions(root, filters.tiers, TIERS, ProfessionOptions().tiers) end },
         { key = "tiers", label = "Skill tier", width = 100, gather = true, tip = "The skill level you need to gather it.",
-            build = function(root, filters) AddOptions(root, filters.tiers, TIERS) end },
+            build = function(root, filters) AddOptions(root, filters.tiers, TIERS, GatherTiers()) end },
         { key = "zones", label = "Found in", width = 110, gather = true, tip = "Finds in any of the ticked zones.",
             build = function(root, filters)
                 for _, name in ipairs(GatherZones()) do
@@ -2348,12 +2370,12 @@ function codex.CreateFilterBar(parent, onChange)
                 end
             end },
         { key = "learn", label = "Learned from", width = 112, tip = "How the recipe is learned or found.",
-            build = function(root, filters) AddOptions(root, filters.learn, LEARN) end },
-        { key = "binds", label = "Recipe item", width = 104,
-            tip = "Whether the recipe can be traded, or is taught without one (trainer, quest, starts known).",
-            build = function(root, filters) AddOptions(root, filters.binds, BINDS) end },
+            build = function(root, filters) AddOptions(root, filters.learn, LEARN, ProfessionOptions().learn) end },
+        { key = "binds", label = "Binding", width = 84,
+            tip = "Whether the recipe item can be traded or is Bind on Pickup.",
+            build = function(root, filters) AddOptions(root, filters.binds, BINDS, ProfessionOptions().binds) end },
         { key = "makes", label = "Makes", width = 84, tip = "What kind of thing the craft makes.",
-            build = function(root, filters) AddOptions(root, filters.makes, MAKES) end },
+            build = function(root, filters) AddOptions(root, filters.makes, MAKES, ProfessionOptions().makes) end },
         { key = "materials", label = "Uses material", width = 120, tip = "Crafts that use any of the ticked materials.",
             build = function(root, filters)
                 local ids, names = ProfessionMaterials()

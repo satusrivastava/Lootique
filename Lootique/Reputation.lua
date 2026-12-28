@@ -174,8 +174,11 @@ function reputation.GetStanding(collectionKey)
     return known or nil
 end
 
-local function Colored(index, text)
-    local color = STANDING_COLORS[index] or colors.rowSecondary
+-- Themes with dark side panels beside light rows can have lighter names for the sidebar.
+local SIDE_COLORS = { "sideRed", "sideRed", "sideOrange", "sideYellow", "sideGreen", "sideGreen", "sideGreen", "sideGreen" }
+
+local function Colored(index, text, onPanel)
+    local color = onPanel and colors[SIDE_COLORS[index] or ""] or STANDING_COLORS[index] or colors.rowSecondary
     return theme.ColorCode(color) .. text .. "|r"
 end
 
@@ -201,7 +204,7 @@ function reputation.SidebarText(collectionKey)
     if standing.max and standing.max > 0 and standing.index < #STANDINGS then
         tooltip = tooltip .. " (" .. Number(standing.value) .. " / " .. Number(standing.max) .. ")"
     end
-    return Colored(standing.index, standing.name), tooltip
+    return Colored(standing.index, standing.name, true), tooltip
 end
 
 -- Notes ------------------------------------------------------------------------------------------------------

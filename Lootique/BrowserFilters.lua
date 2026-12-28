@@ -1,72 +1,92 @@
 local _, addon = ...
 
-local filterKeys = { "locations", "slots", "types", "armor", "weaponHands", "weaponFamilies", "quality",
-    "requireStats", "excludeStats" }
+local filterKeys = { "locations", "slots", "types", "armor", "weapons", "quality", "binding", "requireStats",
+    "excludeStats" }
 local itemTypes = {
-    { key = "gear", name = "Equippable gear" },
+    { key = "gear", name = "Gear" },
+    { key = "tokens", name = "Tier tokens & turn-ins" },
+    { key = "recipes", name = "Recipes" },
     { key = "consumables", name = "Consumables" },
     { key = "materials", name = "Crafting materials" },
-    { key = "recipes", name = "Recipes" },
-    { key = "enhancements", name = "Item enhancements" },
+    { key = "bags", name = "Bags & quivers" },
+    { key = "cosmetic", name = "Shirts & tabards" },
     { key = "collectibles", name = "Mounts & pets" },
     { key = "quest", name = "Quest items & keys" },
     { key = "other", name = "Other items" },
 }
+-- Things you equip that aren't combat gear have an item type of their own instead of a slot.
+local typeBySlot = { bag = "bags", shirt = "cosmetic", tabard = "cosmetic" }
 
 local itemClass = Enum and Enum.ItemClass or {}
 local miscClass = Enum and Enum.ItemMiscellaneousSubclass or {}
 local armorClass = Enum and Enum.ItemArmorSubclass or {}
-local weaponClass = itemClass.Weapon or 2
 local weaponSubclass = Enum and Enum.ItemWeaponSubclass or {}
-local weaponHands = {
-    { key = "onehand", name = "One-Handed" },
-    { key = "twohand", name = "Two-Handed" },
-    { key = "ranged", name = "Ranged" },
+-- One entry per weapon type the game has, grouped by how it's held, like the auction house. `slots` are the gear
+-- slots a group's weapons can go in.
+local weaponGroups = {
+    { name = "One-handed", all = "All one-handed", equipLoc = "INVTYPE_WEAPON",
+        slots = { "mainhand", "offhand" }, types = {
+        { key = "axe1", name = "Axes", subclass = weaponSubclass.Axe1H or 0 },
+        { key = "dagger", name = "Daggers", subclass = weaponSubclass.Dagger or 15 },
+        { key = "fist", name = "Fist weapons", subclass = weaponSubclass.Unarmed or 13 },
+        { key = "mace1", name = "Maces", subclass = weaponSubclass.Mace1H or 4 },
+        { key = "sword1", name = "Swords", subclass = weaponSubclass.Sword1H or 7 },
+    } },
+    { name = "Two-handed", all = "All two-handed", equipLoc = "INVTYPE_2HWEAPON",
+        slots = { "mainhand" }, types = {
+        { key = "axe2", name = "Axes", subclass = weaponSubclass.Axe2H or 1 },
+        { key = "mace2", name = "Maces", subclass = weaponSubclass.Mace2H or 5 },
+        { key = "polearm", name = "Polearms", subclass = weaponSubclass.Polearm or 6 },
+        { key = "staff", name = "Staves", subclass = weaponSubclass.Staff or 10 },
+        { key = "sword2", name = "Swords", subclass = weaponSubclass.Sword2H or 8 },
+        { key = "fishing", name = "Fishing poles", subclass = weaponSubclass.Fishingpole or 20 },
+    } },
+    { name = "Ranged", all = "All ranged", slots = { "ranged" }, types = {
+        { key = "bow", name = "Bows", subclass = weaponSubclass.Bows or 2 },
+        { key = "crossbow", name = "Crossbows", subclass = weaponSubclass.Crossbow or 18 },
+        { key = "gun", name = "Guns", subclass = weaponSubclass.Guns or 3 },
+        { key = "thrown", name = "Thrown", subclass = weaponSubclass.Thrown or 16 },
+        { key = "wand", name = "Wands", subclass = weaponSubclass.Wand or 19 },
+    } },
 }
-local handsByEquipLoc = {
-    INVTYPE_WEAPON = "onehand", INVTYPE_WEAPONMAINHAND = "onehand", INVTYPE_WEAPONOFFHAND = "onehand",
-    INVTYPE_2HWEAPON = "twohand", INVTYPE_RANGED = "ranged", INVTYPE_RANGEDRIGHT = "ranged",
-    INVTYPE_THROWN = "ranged",
-}
-local weaponFamilies = {
-    { key = "axe", name = "Axes", subclasses = { weaponSubclass.Axe1H or 0, weaponSubclass.Axe2H or 1 } },
-    { key = "bow", name = "Bows", subclasses = { weaponSubclass.Bows or 2 } },
-    { key = "crossbow", name = "Crossbows", subclasses = { weaponSubclass.Crossbow or 18 } },
-    { key = "dagger", name = "Daggers", subclasses = { weaponSubclass.Dagger or 15 } },
-    { key = "fishing", name = "Fishing poles", subclasses = { weaponSubclass.Fishingpole or 20 } },
-    { key = "fist", name = "Fist weapons", subclasses = { weaponSubclass.Unarmed or 13 } },
-    { key = "gun", name = "Guns", subclasses = { weaponSubclass.Guns or 3 } },
-    { key = "mace", name = "Maces", subclasses = { weaponSubclass.Mace1H or 4, weaponSubclass.Mace2H or 5 } },
-    { key = "polearm", name = "Polearms", subclasses = { weaponSubclass.Polearm or 6 } },
-    { key = "staff", name = "Staves", subclasses = { weaponSubclass.Staff or 10 } },
-    { key = "sword", name = "Swords", subclasses = { weaponSubclass.Sword1H or 7, weaponSubclass.Sword2H or 8 } },
-    { key = "thrown", name = "Thrown", subclasses = { weaponSubclass.Thrown or 16 } },
-    { key = "wand", name = "Wands", subclasses = { weaponSubclass.Wand or 19 } },
-}
-local familyBySubclass = {}
-for _, family in ipairs(weaponFamilies) do
-    for _, subclass in ipairs(family.subclasses) do familyBySubclass[subclass] = family.key end
-end
 -- Quality names come from the client, so they match its language, in the client's quality colours.
-local qualityLabels = { [0] = "Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary" }
+local qualityLabels = { "Common", "Uncommon", "Rare", "Epic", "Legendary" }
 local function QualityLabel(quality)
     local label = _G["ITEM_QUALITY" .. quality .. "_DESC"] or qualityLabels[quality]
     local color = ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
     if color and color.hex then return color.hex .. label .. "|r" end
     return label
 end
+local BODY_SLOTS = { "head", "shoulder", "chest", "wrist", "hand", "waist", "legs", "feet" }
 local armorTypes = {
-    { key = "cloth", name = "Cloth", subclass = armorClass.Cloth or 1 },
-    { key = "leather", name = "Leather", subclass = armorClass.Leather or 2 },
-    { key = "mail", name = "Mail", subclass = armorClass.Mail or 3 },
-    { key = "plate", name = "Plate", subclass = armorClass.Plate or 4 },
-    { key = "shield", name = "Shields", subclass = armorClass.Shield or 6 },
-    { key = "cloak", name = "Cloaks" },
-    { key = "nonarmor", name = "Non-armor" },
+    { key = "cloth", name = "Cloth", subclass = armorClass.Cloth or 1, slots = BODY_SLOTS },
+    { key = "leather", name = "Leather", subclass = armorClass.Leather or 2, slots = BODY_SLOTS },
+    { key = "mail", name = "Mail", subclass = armorClass.Mail or 3, slots = BODY_SLOTS },
+    { key = "plate", name = "Plate", subclass = armorClass.Plate or 4, slots = BODY_SLOTS },
+    { key = "shield", name = "Shields", subclass = armorClass.Shield or 6, slots = { "offhand" },
+        equipLoc = "INVTYPE_SHIELD", divider = true },
+    { key = "held", name = "Held in off-hand", slots = { "offhand" }, equipLoc = "INVTYPE_HOLDABLE" },
+    { key = "relic", name = "Librams, idols & totems", slots = { "ranged" }, relic = true },
 }
-local armorBySubclass = {}
+local bindings = {
+    { key = "pickup", name = "Bind on Pickup" },
+    { key = "equip", name = "Bind on Equip or use" },
+    { key = "none", name = "No binding" },
+}
+-- The client's bind types: 1 on pickup, 2 on equip, 3 on use, 4 quest item.
+local bindingByType = { [1] = "pickup", [2] = "equip", [3] = "equip", [4] = "pickup" }
+
+local armorBySubclass, weaponBySubclass = {}, {}
+local slotsByKind = {} -- gear slots by armor or weapon key
 for _, armor in ipairs(armorTypes) do
     if armor.subclass then armorBySubclass[armor.subclass] = armor.key end
+    slotsByKind[armor.key] = armor.slots
+end
+for _, group in ipairs(weaponGroups) do
+    for _, weapon in ipairs(group.types) do
+        weaponBySubclass[weapon.subclass] = weapon.key
+        slotsByKind[weapon.key] = group.slots
+    end
 end
 local typesByClass = {
     [itemClass.Consumable or 0] = "consumables",
@@ -74,34 +94,54 @@ local typesByClass = {
     [itemClass.Reagent or 5] = "materials",
     [itemClass.Projectile or 6] = "consumables",
     [itemClass.Tradegoods or 7] = "materials",
-    [itemClass.ItemEnhancement or 8] = "enhancements",
+    [itemClass.ItemEnhancement or 8] = "consumables",
     [itemClass.Recipe or 9] = "recipes",
     [itemClass.Questitem or 12] = "quest",
     [itemClass.Key or 13] = "quest",
     [itemClass.Battlepet or 17] = "collectibles",
 }
-local legacyLocations
+local legacyLocations, collectibleIDs
 
 function addon.ClearBrowserFilterCache()
-    legacyLocations = nil
+    legacyLocations, collectibleIDs = nil, nil
 end
 
-local function ItemType(inventory)
-    if inventory.slots then return "gear" end
-    if inventory.classID == (itemClass.Miscellaneous or 15)
-        and (inventory.subclassID == (miscClass.CompanionPet or 2) or inventory.subclassID == (miscClass.Mount or 5)) then
+-- The client files some mounts and pets under junk, so everything in the Mounts and Companions collections counts.
+local function IsCollectible(itemID)
+    if not collectibleIDs then
+        collectibleIDs = {}
+        for _, category in ipairs(addon.categories) do
+            for _, collection in ipairs(category.name == "Collections" and addon.GetCollections(category) or {}) do
+                if collection.key == "Mounts" or collection.key == "Companions" then
+                    for _, item in ipairs(addon.GetCollectionItems(collection, true) or {}) do
+                        collectibleIDs[item.id] = true
+                    end
+                end
+            end
+        end
+    end
+    return collectibleIDs[itemID] == true
+end
+
+local function ItemType(itemID, inventory)
+    if inventory.slot then return typeBySlot[inventory.slot.key] or "gear" end
+    if addon.IsGearToken(itemID) then return "tokens" end
+    local misc = inventory.classID == (itemClass.Miscellaneous or 15)
+    if misc and (inventory.subclassID == (miscClass.CompanionPet or 2) or inventory.subclassID == (miscClass.Mount or 5))
+        or IsCollectible(itemID) then
         return "collectibles"
     end
     return typesByClass[inventory.classID] or "other"
 end
 
-local function ArmorType(inventory)
+-- The Armor or Weapon entry a piece of gear belongs to, or nil (cloaks, jewelry, tools).
+local function GearKind(inventory)
+    if inventory.classID == (itemClass.Weapon or 2) then return weaponBySubclass[inventory.subclassID] end
+    if inventory.equipLoc == "INVTYPE_HOLDABLE" then return "held" end
+    if inventory.equipLoc == "INVTYPE_RELIC" then return "relic" end
     local slot = inventory.slot and inventory.slot.key
-    if slot == "back" then return "cloak" end
-    if slot and slot ~= "shirt" and slot ~= "tabard" and inventory.classID == (itemClass.Armor or 4) then
-        return armorBySubclass[inventory.subclassID] or "nonarmor"
-    end
-    return "nonarmor"
+    if inventory.classID ~= (itemClass.Armor or 4) or slot == "back" or typeBySlot[slot] then return nil end
+    return armorBySubclass[inventory.subclassID]
 end
 
 -- The Browse tabs, By Class & Spec and the Wish list each keep their own filter selections. With "Sync filters"
@@ -117,8 +157,55 @@ function addon.BrowserFiltersSynced()
     return addon.GetPreferences().syncFilters == true
 end
 
+-- Which set of filters a saved selection was made with. 2 (after 1.4.3): one weapon list instead of handedness and family,
+-- and no options that repeated another filter or matched nothing.
+local FILTER_LAYOUT = 2
+local GEAR_TYPES = { gear = true, tokens = true, bags = true, cosmetic = true }
+
+-- Carries selections saved by 1.4.3 or earlier over to the filters that replaced them.
+local function UpgradeFilters(filters)
+    filters.layout = FILTER_LAYOUT
+    local function Selected(key) return type(filters[key]) == "table" and filters[key] or {} end
+    local hands, families = Selected("weaponHands"), Selected("weaponFamilies")
+    if next(hands) or next(families) then
+        local handKeys = { "onehand", "twohand", "ranged" }
+        local weapons = {}
+        for index, group in ipairs(weaponGroups) do
+            for _, weapon in ipairs(group.types) do
+                if (not next(hands) or hands[handKeys[index]]) and (not next(families) or families[weapon.key:gsub("%d", "")]) then
+                    weapons[weapon.key] = true
+                end
+            end
+        end
+        filters.weapons = weapons
+    end
+    filters.weaponHands, filters.weaponFamilies = nil, nil
+
+    local slots, types, armor = Selected("slots"), Selected("types"), Selected("armor")
+    types.enhancements = nil
+    local moved = {}
+    for slot, itemType in pairs(typeBySlot) do
+        if slots[slot] then moved[itemType] = true end
+        slots[slot] = nil
+    end
+    if slots.unslotted then
+        for _, itemType in ipairs(itemTypes) do
+            if not GEAR_TYPES[itemType.key] or itemType.key == "tokens" then moved[itemType.key] = true end
+        end
+        slots.unslotted = nil
+    end
+    -- With real gear slots ticked too, those win: a slot and an item type together narrow each other.
+    if next(moved) and not next(slots) and (not next(types) or types.gear) then filters.types = moved end
+    if armor.cloak and next(armor) == "cloak" and next(armor, "cloak") == nil and not next(slots) then
+        filters.slots = { back = true }
+    end
+    armor.cloak, armor.nonarmor = nil, nil
+    Selected("quality")[0] = nil
+    Selected("requireStats").armor, Selected("excludeStats").armor = nil, nil
+end
+
 local function CopyFilters(filters)
-    local copy = {}
+    local copy = { layout = FILTER_LAYOUT }
     for _, key in ipairs(filterKeys) do
         copy[key] = {}
         for selected, value in pairs(filters[key]) do copy[key][selected] = value end
@@ -148,6 +235,7 @@ function addon.GetBrowserFilters(scope)
     local field = scopeFields[scope]
     if type(preferences[field]) ~= "table" then preferences[field] = {} end
     local filters = preferences[field]
+    if filters.layout ~= FILTER_LAYOUT then UpgradeFilters(filters) end
     for _, key in ipairs(filterKeys) do
         if type(filters[key]) ~= "table" then filters[key] = {} end
     end
@@ -157,9 +245,20 @@ end
 -- Each dropdown and the selections it owns.
 local filterFields = {
     locations = { "locations" }, types = { "types" }, slots = { "slots" }, armor = { "armor" },
-    weapon = { "weaponHands", "weaponFamilies" }, quality = { "quality" }, stats = { "requireStats", "excludeStats" },
+    weapon = { "weapons" }, quality = { "quality" }, binding = { "binding" }, stats = { "requireStats", "excludeStats" },
 }
 local none = setmetatable({}, { __newindex = function() end })
+
+-- The gear slots the ticked armor and weapon types go in.
+local function KindSlots(filters)
+    local covered = {}
+    for _, field in ipairs({ "armor", "weapons" }) do
+        for key in pairs(filters[field]) do
+            for _, slot in ipairs(slotsByKind[key] or {}) do covered[slot] = true end
+        end
+    end
+    return covered
+end
 
 -- The selections that apply in a view. A filter the view hides keeps its selection but has no effect.
 function addon.EffectiveBrowserFilters(filters, visible)
@@ -167,25 +266,29 @@ function addon.EffectiveBrowserFilters(filters, visible)
     for dropdown, fields in pairs(filterFields) do
         for _, field in ipairs(fields) do effective[field] = visible[dropdown] and filters[field] or none end
     end
+    effective.kindSlots = KindSlots(effective)
     return effective
 end
 
 function addon.HasBrowserFilters(filters)
-    return next(filters.locations) ~= nil or next(filters.types) ~= nil or next(filters.armor) ~= nil
-        or next(filters.slots) ~= nil or addon.HasStatFilters(filters)
-        or addon.HasWeaponFilter(filters) or addon.HasQualityFilter(filters)
-end
-
-function addon.HasWeaponFilter(filters)
-    return next(filters.weaponHands) ~= nil or next(filters.weaponFamilies) ~= nil
+    for _, key in ipairs(filterKeys) do
+        if next(filters[key]) then return true end
+    end
+    return false
 end
 
 function addon.HasQualityFilter(filters)
     return next(filters.quality) ~= nil
 end
 
-function addon.MatchesQualityFilter(filters, quality)
-    return not addon.HasQualityFilter(filters) or filters.quality[quality] == true
+-- Quality and Binding need the item's details from the client.
+function addon.HasDetailFilters(filters)
+    return next(filters.quality) ~= nil or next(filters.binding) ~= nil
+end
+
+function addon.MatchesDetailFilters(filters, details)
+    return (not next(filters.quality) or filters.quality[details.quality] == true)
+        and (not next(filters.binding) or filters.binding[bindingByType[details.bindType] or "none"] == true)
 end
 
 function addon.HasStatFilters(filters)
@@ -229,27 +332,41 @@ local function MatchesLocation(item, selected)
     return false
 end
 
-local function MatchesSlots(inventory, selected, dualWield)
-    if not inventory.slots then return selected.unslotted end
+-- Slot, Armor and Weapon together. Armor and Weapon add up (Plate and Swords shows both), and each only narrows the
+-- slots its types go in: Leather with Head and Neck ticked shows leather helms and every necklace.
+local function MatchesGear(inventory, filters, dualWield)
+    if not inventory.slots then return false end
+    local slots = filters.slots
+    local anySlot, anyKind = next(slots) ~= nil, next(filters.armor) ~= nil or next(filters.weapons) ~= nil
+    local kind = anyKind and GearKind(inventory)
+    local kindMatches = kind and (filters.armor[kind] or filters.weapons[kind]) or false
+    if not anySlot then return kindMatches or not anyKind end
     if dualWield == nil then dualWield = inventory.dualWield end
+    local covered = anyKind and not kindMatches and (filters.kindSlots or KindSlots(filters)) or none
     for index, key in ipairs(inventory.slots) do
-        if selected[key] and (index == 1 or dualWield) then return true end
+        if slots[key] and (index == 1 or dualWield) and not covered[key] then return true end
     end
     return false
 end
 
-local function MatchesWeaponType(inventory, filters)
-    if not addon.HasWeaponFilter(filters) then return true end
-    if inventory.classID ~= weaponClass then return false end
-    return (not next(filters.weaponHands) or filters.weaponHands[handsByEquipLoc[inventory.equipLoc]] == true)
-        and (not next(filters.weaponFamilies) or filters.weaponFamilies[familyBySubclass[inventory.subclassID]] == true)
+local function HasGearFilters(filters)
+    return next(filters.slots) ~= nil or next(filters.armor) ~= nil or next(filters.weapons) ~= nil
+end
+
+-- A tier token (or anything else that turns into gear) counts as the gear it can become.
+local function TokenMatchesGear(itemID, filters, dualWield)
+    if not addon.IsGearToken(itemID) then return false end
+    for _, rewardID in ipairs(addon.GetTokenRewards(itemID)) do
+        if MatchesGear(addon.GetInventoryInfo(rewardID), filters, dualWield) then return true end
+    end
+    return false
 end
 
 function addon.FilterBrowserItem(item, inventory, filters, forDisplay, dualWield)
-    if next(filters.types) and not filters.types[ItemType(inventory)] then return nil end
-    if next(filters.armor) and not filters.armor[ArmorType(inventory)] then return nil end
-    if next(filters.slots) and not MatchesSlots(inventory, filters.slots, dualWield) then return nil end
-    if not MatchesWeaponType(inventory, filters) then return nil end
+    -- What a token turns into is listed under it, whatever its own type.
+    if next(filters.types) and not item.fromToken and not filters.types[ItemType(item.id, inventory)] then return nil end
+    if HasGearFilters(filters) and not MatchesGear(inventory, filters, dualWield) and (inventory.slots
+        or not TokenMatchesGear(item.id, filters, dualWield)) then return nil end
 
     local locations = filters.locations
     if not next(locations) then return item end
@@ -300,14 +417,15 @@ local function AddLocationOptions(root, selection, onChange)
     for _, category in ipairs(addon.categories) do
         local catalogs = addon.GetCollections(category)
         if catalogs and #catalogs > 0 then
-            local menu = root:CreateButton(category.name)
+            local label = addon.CategoryLabel(category.name)
+            local menu = root:CreateButton(label)
             local function AllSelected()
                 for _, catalog in ipairs(catalogs) do
                     if not selection[LocationKey(category.name, catalog.key)] then return false end
                 end
                 return true
             end
-            menu:CreateCheckbox("All " .. category.name, AllSelected, function()
+            menu:CreateCheckbox("All " .. label, AllSelected, function()
                 local value = not AllSelected()
                 for _, catalog in ipairs(catalogs) do
                     selection[LocationKey(category.name, catalog.key)] = value or nil
@@ -315,35 +433,90 @@ local function AddLocationOptions(root, selection, onChange)
                 onChange()
             end)
             menu:CreateDivider()
-            for _, catalog in ipairs(catalogs) do
+            -- Collections go under the same headers as in the sidebar; one in no group goes last.
+            local left = {}
+            for _, catalog in ipairs(catalogs) do left[catalog.key] = catalog end
+            local function Add(catalog)
                 AddCheckbox(menu, catalog.name, selection, LocationKey(category.name, catalog.key), onChange)
+                left[catalog.key] = nil
+            end
+            for _, group in ipairs(category.groups or {}) do
+                local titled = false
+                for _, key in ipairs(group.keys) do
+                    if left[key] then
+                        if not titled then menu:CreateTitle(group.label); titled = true end
+                        Add(left[key])
+                    end
+                end
+            end
+            if category.groups and next(left) then menu:CreateTitle("Other") end
+            for _, catalog in ipairs(catalogs) do
+                if left[catalog.key] then Add(catalog) end
             end
             menu:SetScrollMode(320)
         end
     end
 end
 
-local function AddStatMenu(root, label, selected, opposite, onChange)
-    local menu = root:CreateButton(label)
+-- Weapon types under One-handed, Two-handed and Ranged, each with a tick for the whole group. `usable` leaves out
+-- types the view never shows; one that is still ticked stays, so it can be unticked.
+local function AddWeaponOptions(root, selection, onChange, usable)
+    for _, group in ipairs(weaponGroups) do
+        local types = {}
+        for _, weapon in ipairs(group.types) do
+            if selection[weapon.key] or usable(weapon, group) then types[#types + 1] = weapon end
+        end
+        if #types > 0 then root:CreateTitle(group.name) end
+        if #types > 1 then
+            local function AllSelected()
+                for _, weapon in ipairs(types) do
+                    if not selection[weapon.key] then return false end
+                end
+                return true
+            end
+            root:CreateCheckbox(group.all, AllSelected, function()
+                local value = not AllSelected()
+                for _, weapon in ipairs(types) do selection[weapon.key] = value or nil end
+                onChange()
+            end)
+        end
+        for _, weapon in ipairs(types) do AddCheckbox(root, weapon.name, selection, weapon.key, onChange) end
+    end
+end
+
+-- Every stat with a tag, plus any resistance and the three kinds of effect. Armor is left out: nearly every armor
+-- piece has it.
+local function AddStatOptions(menu, selected, opposite, onChange)
     for _, group in ipairs(addon.statGroups) do
         menu:CreateTitle(group.title)
+        if group.title == "Resistance" then
+            AddCheckbox(menu, "Any resistance", selected, "resistance", onChange, opposite)
+        end
         for _, stat in ipairs(group.stats) do
-            AddCheckbox(menu, addon.GetStatMenuLabel(stat), selected, stat[1], onChange, opposite)
+            if stat[1] ~= "armor" then
+                AddCheckbox(menu, addon.GetStatMenuLabel(stat), selected, stat[1], onChange, opposite)
+            end
         end
     end
-    menu:SetScrollMode(320)
+    menu:CreateTitle("Effects")
+    AddCheckbox(menu, "Use effect (Use)", selected, "useEffect", onChange, opposite)
+    AddCheckbox(menu, "Effect on hit or when struck (Proc)", selected, "procEffect", onChange, opposite)
+    AddCheckbox(menu, "Other equip effect (Equip)", selected, "equipEffect", onChange, opposite)
 end
 
 local labels = {
     locations = "Location", types = "Item type", slots = "Slot", armor = "Armor", weapon = "Weapon",
-    quality = "Quality", stats = "Stats",
+    quality = "Quality", binding = "Binding", stats = "Stats",
 }
 
-function addon.CreateBrowserFilterBar(parent, onChange)
+-- usableKinds() gives two tests for the open view, usesArmor(armor type) and usesWeapon(subclass, equipLoc), or nothing when it
+-- lists every class's gear.
+function addon.CreateBrowserFilterBar(parent, onChange, usableKinds)
     local bar = {}
-    local widths = { locations = 100, slots = 76, types = 96, armor = 84, weapon = 92, quality = 84, stats = 76 }
-    -- Broadest to narrowest: where it drops, what kind of item, which slot, armor or weapon type, quality, stats.
-    local order = { "locations", "types", "slots", "armor", "weapon", "quality", "stats" }
+    local widths = { locations = 100, slots = 76, types = 96, armor = 84, weapon = 92, quality = 84, binding = 84,
+        stats = 76 }
+    -- Broadest to narrowest: where it drops, what kind of item, which slot, armor or weapon type, quality, binding, stats.
+    local order = { "locations", "types", "slots", "armor", "weapon", "quality", "binding", "stats" }
     local function NewMenu(label, key, build)
         local dropdown = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
         dropdown:SetSize(widths[key], 24)
@@ -361,36 +534,45 @@ function addon.CreateBrowserFilterBar(parent, onChange)
 
     NewMenu(labels.locations, "locations", AddLocationOptions)
     NewMenu(labels.slots, "slots", function(menu, selection, refresh)
-        for _, slot in ipairs(addon.gearSlots) do AddCheckbox(menu, slot.name, selection, slot.key, refresh) end
-        menu:CreateDivider()
-        AddCheckbox(menu, "No equipment slot", selection, "unslotted", refresh)
+        for _, slot in ipairs(addon.gearSlots) do
+            if not typeBySlot[slot.key] then AddCheckbox(menu, slot.name, selection, slot.key, refresh) end
+        end
     end)
     NewMenu(labels.types, "types", function(menu, selection, refresh)
         for _, category in ipairs(itemTypes) do AddCheckbox(menu, category.name, selection, category.key, refresh) end
     end)
     NewMenu(labels.armor, "armor", function(menu, selection, refresh)
-        for _, armor in ipairs(armorTypes) do AddCheckbox(menu, armor.name, selection, armor.key, refresh) end
+        local usesArmor = usableKinds()
+        local listed = false
+        for _, armor in ipairs(armorTypes) do
+            if selection[armor.key] or not usesArmor or usesArmor(armor) then
+                if armor.divider and listed then menu:CreateDivider() end
+                AddCheckbox(menu, armor.name, selection, armor.key, refresh)
+                listed = true
+            end
+        end
     end)
     NewMenu(labels.weapon, "weapon", function(menu, _, refresh)
-        local filters = addon.GetBrowserFilters()
-        menu:CreateTitle("Handedness")
-        for _, weapon in ipairs(weaponHands) do
-            AddCheckbox(menu, weapon.name, filters.weaponHands, weapon.key, refresh)
-        end
-        menu:CreateTitle("Weapon family")
-        for _, weapon in ipairs(weaponFamilies) do
-            AddCheckbox(menu, weapon.name, filters.weaponFamilies, weapon.key, refresh)
-        end
+        local _, usesWeapon = usableKinds()
+        AddWeaponOptions(menu, addon.GetBrowserFilters().weapons, refresh, function(weapon, group)
+            return not usesWeapon or usesWeapon(weapon.subclass, group.equipLoc)
+        end)
     end)
     NewMenu(labels.quality, "quality", function(menu, selection, refresh)
-        for quality = 0, #qualityLabels do
+        for quality = 1, #qualityLabels do
             AddCheckbox(menu, QualityLabel(quality), selection, quality, refresh)
         end
     end)
+    NewMenu(labels.binding, "binding", function(menu, selection, refresh)
+        for _, binding in ipairs(bindings) do AddCheckbox(menu, binding.name, selection, binding.key, refresh) end
+    end)
     NewMenu(labels.stats, "stats", function(menu, _, refresh)
         local filters = addon.GetBrowserFilters()
-        AddStatMenu(menu, "Require all checked stats", filters.requireStats, filters.excludeStats, refresh)
-        AddStatMenu(menu, "Exclude any checked stat", filters.excludeStats, filters.requireStats, refresh)
+        local exclude = menu:CreateButton("Leave out items with")
+        AddStatOptions(exclude, filters.excludeStats, filters.requireStats, refresh)
+        exclude:SetScrollMode(320)
+        menu:CreateDivider()
+        AddStatOptions(menu, filters.requireStats, filters.excludeStats, refresh)
     end)
     local clear = addon.theme.CreateButton(parent, "Clear filters", 96, 24)
     clear:SetFrameLevel(parent:GetFrameLevel() + 3)
@@ -454,16 +636,25 @@ function addon.CreateBrowserFilterBar(parent, onChange)
     function bar:UpdateLabels(hasViewFilters, visible)
         sync:SetChecked(addon.BrowserFiltersSynced())
         local filters = addon.GetBrowserFilters()
-        for _, key in ipairs({ "locations", "slots", "types", "armor", "quality" }) do
+        for _, key in ipairs({ "locations", "slots", "types", "armor", "quality", "binding" }) do
             local count = CountSelected(filters[key])
             self[key]:OverrideText(count == 0 and labels[key] or (labels[key] .. " (" .. count .. ")"))
         end
-        local weapons = CountSelected(filters.weaponHands) + CountSelected(filters.weaponFamilies)
+        local weapons = CountSelected(filters.weapons)
         self.weapon:OverrideText(weapons == 0 and labels.weapon or (labels.weapon .. " (" .. weapons .. ")"))
         local stats = CountSelected(filters.requireStats) + CountSelected(filters.excludeStats)
         self.stats:OverrideText(stats == 0 and labels.stats or (labels.stats .. " (" .. stats .. ")"))
         local effective = visible and addon.EffectiveBrowserFilters(filters, visible) or filters
         clear:SetEnabled(hasViewFilters or addon.HasBrowserFilters(effective))
+    end
+
+    -- The window width it takes for the view's filters from `left`, a bare Sync tickbox and a short Clear button.
+    function bar:NeededWidth(visible, left, rightInset)
+        local width = left + sync:GetWidth() + 2 + GAP + GAP / 2 + CLEAR_SHORT_WIDTH + rightInset
+        for _, key in ipairs(order) do
+            if visible[key] == true then width = width + widths[key] + 6 end
+        end
+        return width
     end
 
     -- Lay out the filters the view uses, left to right from `left`, with Clear filters `rightInset` from the right

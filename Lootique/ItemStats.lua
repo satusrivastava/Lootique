@@ -523,6 +523,13 @@ local function TagFlags(itemID)
     return flags
 end
 
+-- An item's stats without reading its tooltip: the live read if there is one, else the built-in tags.
+function addon.GetKnownStatFlags(itemID)
+    local flags = cachedStats[itemID]
+    if flags and not flags.retryAt and HasAnyStat(flags) then return flags end
+    return BakedFlags(itemID) or flags
+end
+
 function addon.GetStatTags(itemID, classToken, role, gearRole)
     if not addon.GetInventoryInfo(itemID).slots then return noTags end
     local flags = TagFlags(itemID)

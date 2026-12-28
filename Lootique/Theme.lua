@@ -23,6 +23,8 @@ local PALETTES = {
         headerBand = "#EBC37F", ink = "#9E2B25", inkHeading = "#8E2A1C", rollerText = "#EED9B4",
         rollerMuted = "#CBBB9E", rollerLabel = "#F4EAD5", wordmark = "#FFD100",
         sidebarTop = "#4E3A29", sidebarBottom = "#35261A", sidebarEdge = "#8A6A3A", sidebarMargin = "#8A6A3A",
+        -- Group headers in the side panels: the name, its band and the rule under it.
+        sidebarHeading = "#FFD100", sidebarBand = { "#1E120A", 0.45 }, sidebarRule = { "#FFD100", 0.45 },
         numeral = "#D9A45A", columnText = "#F4EAD5", columnAccent = "#FFD100", columnRule = "#24140A",
         columnDivider = { "#F4EAD5", 0.25 },
         -- Stamps, item names by quality, and stat tags by family.
@@ -37,35 +39,38 @@ local PALETTES = {
         standingRed = "#B3211A", standingOrange = "#BF4D0D", standingYellow = "#8C7300", standingGreen = "#26801F",
         reqLevel = "#B3241C",
         barLabel = "#9E2B25", barCheck = "#9E2B25",
+        -- Standings on the dark side panels; the ones above are for the parchment.
+        sideRed = "#FFB3A2", sideOrange = "#FABD80", sideYellow = "#F0D470", sideGreen = "#A6DE84",
         style = { grain = true, shine = true, caps = true, doubleRule = true, numerals = "roman", labelShadow = 0.6,
             boldStamps = true, darkDialogs = true },
     },
     slate = {
-        accent = "#E8C25A", border = "#2E333A", window = "#1B1E22", panel = "#1B1E22", divider = "#2E333A",
-        field = "#111316", text = "#E6E8EB", secondary = "#8B949E", buttonTop = "#2D3238", buttonBottom = "#23272C",
-        active = "#2A2E34", tab = "#1E2125", columnHeader = "#25292E", saved = "#1D3526", check = "#3FA35B",
+        accent = "#E8C25A", border = "#2F3A48", window = "#171D25", panel = "#171D25", divider = "#2F3A48",
+        field = "#0E1319", text = "#E4E9EF", secondary = "#93A0B0", buttonTop = "#2B3645", buttonBottom = "#202935",
+        active = "#28333F", tab = "#1A212A", columnHeader = "#263342", saved = "#1D3526", check = "#3FA35B",
         glow = { "#E8C25A", 0.10 }, highlight = { "#FFFFFF", 0.05 },
-        row = "#202328", rowStripe = "#24272C", rowDivider = "#2C3036", rowHighlight = { "#FFFFFF", 0.04 },
-        rowText = "#E6E8EB", rowSecondary = "#8B949E", rowField = "#24282D", chipBorder = "#E8C25A",
-        rowRule = { "#2A2E34", 0.6 }, branch = { "#E8C25A", 0.45 }, groupRule = { "#3A4047", 1 },
-        headerRule = { "#2E333A", 1 },
-        woodDark = "#1C1F23", woodLight = "#1C1F23", capDark = "#1C1F23", capLight = "#1C1F23", paperBar = "#1C1F23",
-        headerBand = "#1B1E22", ink = "#E8C25A", inkHeading = "#F1F3F5", rollerText = "#9AA3AD",
-        rollerMuted = "#7D8690", rollerLabel = "#C5CBD2", wordmark = "#E8C25A", rollerEdge = "#2E333A",
-        sidebarTop = "#111315", sidebarBottom = "#111315", sidebarEdge = "#30353C", sidebarMargin = { "#2E333A", 0 },
-        numeral = "#6F7882", columnText = "#8B949E", columnAccent = "#E8C25A", columnRule = "#2E333A",
-        columnDivider = { "#8B949E", 0.25 },
-        stampBisFill = "#E8C25A", stampBisText = "#1B1E22", stampGreat = "#E8C25A", stampGood = "#9AA3AD",
-        stampOkay = "#6F7882", stampPvp = "#7FAEE6", stampPvpText = "#111316",
-        quality0 = "#9D9D9D", quality1 = "#E6E8EB", quality2 = "#4CD137", quality3 = "#4A9BFF", quality4 = "#B77CF5",
+        row = "#1D252F", rowStripe = "#232C38", rowDivider = "#2D3846", rowHighlight = { "#FFFFFF", 0.04 },
+        rowText = "#E4E9EF", rowSecondary = "#93A0B0", rowField = "#263140", chipBorder = "#E8C25A",
+        rowRule = { "#2D3846", 0.6 }, branch = { "#E8C25A", 0.45 }, groupRule = { "#3D4B5C", 1 },
+        headerRule = { "#2F3A48", 1 },
+        woodDark = "#1A212B", woodLight = "#1A212B", capDark = "#1A212B", capLight = "#1A212B", paperBar = "#1A212B",
+        headerBand = "#171D25", ink = "#E8C25A", inkHeading = "#F1F3F5", rollerText = "#A0ADBC",
+        rollerMuted = "#8593A3", rollerLabel = "#CBD5E0", wordmark = "#E8C25A", rollerEdge = "#2F3A48",
+        sidebarTop = "#0E1319", sidebarBottom = "#0E1319", sidebarEdge = "#2F3A48", sidebarMargin = { "#2F3A48", 0 },
+        sidebarHeading = "#E8C25A", sidebarBand = { "#E4E9EF", 0.1 }, sidebarRule = { "#E8C25A", 0.45 },
+        numeral = "#8E9DAE", columnText = "#A5B3C3", columnAccent = "#E8C25A", columnRule = "#2F3A48",
+        columnDivider = { "#93A0B0", 0.25 },
+        stampBisFill = "#E8C25A", stampBisText = "#1B1E22", stampGreat = "#E8C25A", stampGood = "#A3B0BF",
+        stampOkay = "#8997A7", stampPvp = "#7FAEE6", stampPvpText = "#111316",
+        quality0 = "#9D9D9D", quality1 = "#E4E9EF", quality2 = "#4CD137", quality3 = "#4A9BFF", quality4 = "#B77CF5",
         quality5 = "#FF9A3D",
         tagCaster = "#7FAEE6", tagPhysical = "#E5917F", tagTank = "#CDA874", tagEffect = "#7CC48A", tagFire = "#FF8A5C",
         tagFrost = "#6FC3FF", tagNature = "#7CD46A", tagShadow = "#B58CF0", tagArcane = "#F08CD8", tagAll = "#E2C16B",
-        tagDefault = "#E6E8EB", tagDot = "#5E666F",
+        tagDefault = "#E4E9EF", tagDot = "#5C6A7A",
         skillOrange = "#FF8040", skillYellow = "#F2D35A", skillGreen = "#5FCF5F", skillGrey = "#9A9A9A",
         standingRed = "#FF6B5B", standingOrange = "#FF9A4A", standingYellow = "#E8C85A", standingGreen = "#5FCF5F",
         reqLevel = "#FF6B5B",
-        barLabel = "#7D8690", barCheck = "#C5CBD2",
+        barLabel = "#8593A3", barCheck = "#CBD5E0",
         style = { grain = false, shine = false, caps = false, doubleRule = false, numerals = "arabic", labelShadow = 0,
             boldStamps = false, darkDialogs = true },
     },
@@ -82,6 +87,7 @@ local PALETTES = {
         headerBand = "#33281E", ink = "#C9A24F", inkHeading = "#E9C46A", rollerText = "#D9C6A3",
         rollerMuted = "#B3A184", rollerLabel = "#E6D7BA", wordmark = "#E9C46A",
         sidebarTop = "#1C1510", sidebarBottom = "#140F0B", sidebarEdge = "#5C4630", sidebarMargin = "#5C4630",
+        sidebarHeading = "#E9C46A", sidebarBand = { "#EADBC0", 0.1 }, sidebarRule = { "#E9C46A", 0.45 },
         numeral = "#B8894A", columnText = "#EADBC0", columnAccent = "#E9C46A", columnRule = "#120C08",
         columnDivider = { "#EADBC0", 0.2 },
         stampBisFill = "#8E2A1C", stampBisLine = "#C9A24F", stampBisText = "#F4E3C3", stampGreat = "#D4AE5A",
@@ -113,6 +119,7 @@ local PALETTES = {
         headerBand = "#D8C39A", ink = "#7E2418", inkHeading = "#7E2418", rollerText = "#CFC4B4",
         rollerMuted = "#BDB2A3", rollerLabel = "#EDE5D8", wordmark = "#E3BE5C",
         sidebarTop = "#C3B497", sidebarBottom = "#C3B497", sidebarEdge = "#8C7A5D", sidebarMargin = { "#8C7A5D", 0 },
+        sidebarHeading = "#5C140C", sidebarBand = { "#5A4A30", 0.22 }, sidebarRule = { "#7E2418", 0.6 },
         numeral = "#553518", columnText = "#FFF4E6", columnAccent = "#F2D68A", columnRule = "#6C3836",
         columnDivider = { "#FFF4E6", 0.3 },
         stampBisFill = "#8E2A1C", stampBisText = "#FFF4E6", stampGreat = "#7E2418", stampGood = "#4E4235",
@@ -129,13 +136,147 @@ local PALETTES = {
         style = { grain = false, shine = false, caps = false, doubleRule = false, numerals = "arabic", labelShadow = 0,
             boldStamps = false, darkDialogs = false, lightPanels = true },
     },
+    -- Herbarium: the green one. A muted sage list between dark forest panels, under a forest green header. Text on the
+    -- list keeps Linen's 4.5:1 rule.
+    herbarium = {
+        accent = "#CFE39A", border = "#5B7A4C", window = "#1D3024", panel = "#2A4231", divider = "#4A6650",
+        field = "#14231A", text = "#E9F1DC", secondary = "#B2C4A2", buttonTop = "#3D6A42", buttonBottom = "#22422B",
+        active = "#3C5A30", tab = "#22382A", columnHeader = "#4A3A24", saved = "#1F5C2E", check = "#86E26C",
+        glow = { "#CFE39A", 0.16 }, highlight = { "#FFFFFF", 0.08 },
+        row = "#A5B08D", rowStripe = "#99A480", rowDivider = "#7B8862", rowHighlight = { "#1D4420", 0.08 },
+        rowText = "#11170E", rowSecondary = "#242C1C", rowField = "#B4BF9F", chipBorder = "#4A6B2C",
+        rowRule = { "#7B8862", 1 }, branch = { "#1D4420", 0.5 }, groupRule = { "#3F5D25", 1 },
+        headerRule = { "#3F5D25", 0.7 },
+        woodDark = "#0F2116", woodLight = "#3A6638", capDark = "#6B3D1C", capLight = "#E8B07A", paperBar = "#8A9671",
+        headerBand = "#869A62", ink = "#122F14", inkHeading = "#1D4420", rollerText = "#E4EFD2",
+        rollerMuted = "#D3E2BE", rollerLabel = "#F1F7E4", wordmark = "#E3F2B4",
+        sidebarTop = "#2C4634", sidebarBottom = "#192B1F", sidebarEdge = "#5B7A4C", sidebarMargin = { "#4A6240", 0 },
+        sidebarHeading = "#CFE39A", sidebarBand = { "#0B1610", 0.4 }, sidebarRule = { "#CFE39A", 0.45 },
+        numeral = "#C9A66B", columnText = "#F6F1E2", columnAccent = "#D3EC94", columnRule = "#4A3A24",
+        columnDivider = { "#F2F6E6", 0.3 },
+        stampBisFill = "#8A2B14", stampBisText = "#FBF3E8", stampGreat = "#641D0C", stampGood = "#2B3A23",
+        stampOkay = "#303828", stampPvp = "#1B3755", stampPvpText = "#F2F6FA",
+        quality0 = "#343631", quality1 = "#11170E", quality2 = "#093F05", quality3 = "#003371", quality4 = "#4C167E",
+        quality5 = "#5A2700",
+        tagCaster = "#0D3568", tagPhysical = "#6A160D", tagTank = "#47310F", tagEffect = "#0A3D2D", tagFire = "#661C05",
+        tagFrost = "#06385B", tagNature = "#133E09", tagShadow = "#42206C", tagArcane = "#611451", tagAll = "#473204",
+        tagDefault = "#11170E", tagDot = "#59664A",
+        skillOrange = "#5C2602", skillYellow = "#403400", skillGreen = "#0D3F0B", skillGrey = "#343631",
+        standingRed = "#6C110C", standingOrange = "#5C2503", standingYellow = "#403500", standingGreen = "#0E3E09",
+        reqLevel = "#6C110A",
+        barLabel = "#122F14", barCheck = "#11170E",
+        sideRed = "#FFC4B6", sideOrange = "#FCCB98", sideYellow = "#EBD571", sideGreen = "#9BE08A",
+        style = { grain = false, shine = true, caps = true, doubleRule = true, numerals = "roman", labelShadow = 0.6,
+            boldStamps = true, darkDialogs = true },
+    },
+    -- Moonwell: a night elf glade after dark. Deep violet, silver end caps and moonwater teal.
+    moonwell = {
+        accent = "#CFE0FA", border = "#5A5C94", window = "#1A1732", panel = "#1A1732", divider = "#3A3763",
+        field = "#0F0D22", text = "#E6E8F8", secondary = "#A9AAD0", buttonTop = "#34508A", buttonBottom = "#1F2E5C",
+        active = "#2F3A6E", tab = "#231F42", columnHeader = "#1C4653", saved = "#17453F", check = "#6FE3D0",
+        glow = { "#7FE3DC", 0.13 }, highlight = { "#FFFFFF", 0.06 },
+        row = "#242041", rowStripe = "#2A264B", rowDivider = "#38345F", rowHighlight = { "#7FE3DC", 0.07 },
+        rowText = "#E6E8F8", rowSecondary = "#ABABD2", rowField = "#332E5A", chipBorder = "#7FE3DC",
+        rowRule = { "#7FE3DC", 0.13 }, branch = { "#7FE3DC", 0.45 }, groupRule = { "#7FE3DC", 0.50 },
+        headerRule = { "#7FE3DC", 0.25 },
+        woodDark = "#0D0B20", woodLight = "#443F86", capDark = "#4B5478", capLight = "#E4EDFB", paperBar = "#1E1B3A",
+        headerBand = "#203A56", ink = "#7FE3DC", inkHeading = "#DDEBFF", rollerText = "#D3D6F2",
+        rollerMuted = "#B9BCE0", rollerLabel = "#E6E8F8", wordmark = "#E4EDFB",
+        sidebarTop = "#15122C", sidebarBottom = "#0D0B1F", sidebarEdge = "#5A5C94", sidebarMargin = "#5A5C94",
+        sidebarHeading = "#CFE0FA", sidebarBand = { "#E6E8F8", 0.1 }, sidebarRule = { "#CFE0FA", 0.45 },
+        numeral = "#7FC9D6", columnText = "#E0F4F4", columnAccent = "#9FF0E6", columnRule = "#0D0B20",
+        columnDivider = { "#E0F4F4", 0.2 },
+        stampBisFill = "#7FE3DC", stampBisText = "#0F1230", stampGreat = "#7FE3DC", stampGood = "#B4B8E0",
+        stampOkay = "#9899C2", stampPvp = "#3B5FA8", stampPvpText = "#F0F4FF",
+        quality0 = "#A3A3A8", quality1 = "#F0F1FA", quality2 = "#5FE05A", quality3 = "#6CB4FF", quality4 = "#D9A8FF",
+        quality5 = "#FFA552",
+        tagCaster = "#8FC1FF", tagPhysical = "#FF9C8F", tagTank = "#E2BE8C", tagEffect = "#86DDA6", tagFire = "#FF9A6E",
+        tagFrost = "#7FD0FF", tagNature = "#92DE7C", tagShadow = "#C7A6FF", tagArcane = "#F59AE0", tagAll = "#EDD38A",
+        tagDefault = "#E6E8F8", tagDot = "#7577A8",
+        skillOrange = "#FF9152", skillYellow = "#F2D86A", skillGreen = "#74DB74", skillGrey = "#A6A6AE",
+        standingRed = "#FF8578", standingOrange = "#FFA35C", standingYellow = "#EDD06A", standingGreen = "#74DB74",
+        reqLevel = "#FF8578",
+        barLabel = "#7FC9D6", barCheck = "#CFD2F0",
+        style = { grain = false, shine = true, caps = true, doubleRule = true, numerals = "roman", labelShadow = 0.6,
+            boldStamps = true, darkDialogs = true },
+    },
+    -- Scarlet: deep wine red with bone-white accents.
+    scarlet = {
+        accent = "#F2D6B0", border = "#7A3A46", window = "#1D090F", panel = "#1D090F", divider = "#4A1E2A",
+        field = "#120508", text = "#F6E9E4", secondary = "#C9A3A4", buttonTop = "#8E1C34", buttonBottom = "#4F0D1C",
+        active = "#5E1526", tab = "#2A0F16", columnHeader = "#12060A", saved = "#1F4230", check = "#74D39A",
+        glow = { "#F2D6B0", 0.13 }, highlight = { "#FFFFFF", 0.06 },
+        row = "#2C1018", rowStripe = "#34151F", rowDivider = "#4A2029", rowHighlight = { "#F2D6B0", 0.07 },
+        rowText = "#F6E9E4", rowSecondary = "#C9A3A4", rowField = "#431C27", chipBorder = "#F2D6B0",
+        rowRule = { "#F2D6B0", 0.12 }, branch = { "#F2D6B0", 0.45 }, groupRule = { "#F2D6B0", 0.45 },
+        headerRule = { "#F2D6B0", 0.25 },
+        woodDark = "#1C050B", woodLight = "#85172E", capDark = "#5E5450", capLight = "#F3EAE0", paperBar = "#240C13",
+        headerBand = "#5A1424", ink = "#F2D6B0", inkHeading = "#FBEBD6", rollerText = "#F3DAD6",
+        rollerMuted = "#E8C6C3", rollerLabel = "#FBEFEA", wordmark = "#F7E6D0",
+        sidebarTop = "#17070C", sidebarBottom = "#0F0407", sidebarEdge = "#7A3A46", sidebarMargin = "#7A3A46",
+        sidebarHeading = "#F2D6B0", sidebarBand = { "#F6E9E4", 0.1 }, sidebarRule = { "#F2D6B0", 0.45 },
+        numeral = "#D98A90", columnText = "#EAD3CB", columnAccent = "#F2D6B0", columnRule = "#4A1E2A",
+        columnDivider = { "#EAD3CB", 0.2 },
+        stampBisFill = "#F2DFC6", stampBisText = "#6E0F22", stampGreat = "#F2D6B0", stampGood = "#D0B0AC",
+        stampOkay = "#B8928F", stampPvp = "#39598C", stampPvpText = "#F0F4FF",
+        quality0 = "#A8A3A3", quality1 = "#F6E9E4", quality2 = "#5AD94A", quality3 = "#6CB4FF", quality4 = "#D3A0FF",
+        quality5 = "#FFA24A",
+        tagCaster = "#8FC1FF", tagPhysical = "#FF9E90", tagTank = "#E2BE8C", tagEffect = "#86DDA6", tagFire = "#FF9A6E",
+        tagFrost = "#7FD0FF", tagNature = "#92DE7C", tagShadow = "#C7A6FF", tagArcane = "#F59AE0", tagAll = "#EDD38A",
+        tagDefault = "#F6E9E4", tagDot = "#8F6066",
+        skillOrange = "#FF9152", skillYellow = "#F2D86A", skillGreen = "#74DB74", skillGrey = "#A6A6AE",
+        standingRed = "#FF8578", standingOrange = "#FFA35C", standingYellow = "#EDD06A", standingGreen = "#74DB74",
+        reqLevel = "#FF8578",
+        barLabel = "#D98A90", barCheck = "#EAD3CB",
+        style = { grain = false, shine = true, caps = true, doubleRule = true, numerals = "roman", labelShadow = 0.6,
+            boldStamps = true, darkDialogs = true },
+    },
+    -- Black Lotus: near-black surfaces lit from above and falling into shadow, thin grey lines and the flower's dusty
+    -- pink as the only accent.
+    blacklotus = {
+        accent = "#EBA0BC", border = "#3C3A40", window = "#0F0E10", panel = "#0B0A0C", divider = "#302E34",
+        field = "#09090B", text = "#E9E9EB", secondary = "#A3A2A9", buttonTop = "#2B292F", buttonBottom = "#161518",
+        active = "#35212A", tab = "#1B1A1E", columnHeader = "#171619", saved = "#0E2A1B", check = "#4FBF7C",
+        glow = { "#EBA0BC", 0.12 }, highlight = { "#FFFFFF", 0.06 },
+        row = "#100F11", rowStripe = "#151417", rowDivider = "#070708", rowHighlight = { "#EBA0BC", 0.07 },
+        rowText = "#E9E9EB", rowSecondary = "#A3A2A9", rowField = "#1F1E23", chipBorder = "#EBA0BC",
+        rowRule = { "#2C2A30", 0.7 }, branch = { "#EBA0BC", 0.45 }, groupRule = { "#EBA0BC", 0.45 },
+        headerRule = { "#3C3A40", 1 },
+        woodDark = "#09080A", woodLight = "#2B292F", capDark = "#09080A", capLight = "#2B292F", paperBar = "#141316",
+        headerBand = "#1B1419", ink = "#EBA0BC", inkHeading = "#F6D3DF", rollerText = "#B4B3BA",
+        rollerMuted = "#9C9BA2", rollerLabel = "#DCDCDF", wordmark = "#F0B4CA", rollerEdge = "#3C3A40",
+        sidebarTop = "#1E1D20", sidebarBottom = "#09080A", sidebarEdge = "#302E34", sidebarMargin = { "#2A2A2D", 0 },
+        sidebarHeading = "#EBA0BC", sidebarBand = { "#E9E9EB", 0.1 }, sidebarRule = { "#EBA0BC", 0.45 },
+        numeral = "#97969D", columnText = "#A9A9AF", columnAccent = "#EBA0BC", columnRule = "#070708",
+        columnDivider = { "#A9A9AF", 0.2 },
+        stampBisFill = "#EBA0BC", stampBisText = "#14070C", stampGreat = "#EBA0BC", stampGood = "#A9A9AF",
+        stampOkay = "#929199", stampPvp = "#7FAEE6", stampPvpText = "#05080C",
+        quality0 = "#9D9D9D", quality1 = "#E9E9EB", quality2 = "#46D034", quality3 = "#4A9BFF", quality4 = "#BC84F8",
+        quality5 = "#FF9A3D",
+        tagCaster = "#7FAEE6", tagPhysical = "#E5917F", tagTank = "#CDA874", tagEffect = "#7CC48A", tagFire = "#FF8A5C",
+        tagFrost = "#6FC3FF", tagNature = "#7CD46A", tagShadow = "#B58CF0", tagArcane = "#F08CD8", tagAll = "#E2C16B",
+        tagDefault = "#E9E9EB", tagDot = "#56565B",
+        skillOrange = "#FF8040", skillYellow = "#F2D35A", skillGreen = "#5FCF5F", skillGrey = "#9A9A9A",
+        standingRed = "#FF6B5B", standingOrange = "#FF9A4A", standingYellow = "#E8C85A", standingGreen = "#5FCF5F",
+        reqLevel = "#FF6B5B",
+        barLabel = "#9C9BA2", barCheck = "#C6C6CA",
+        -- Shaded from top to bottom (see theme.Surface).
+        rowTop = "#1B1A1D", rowStripeTop = "#212023", headerBandTop = "#33232B", columnHeaderTop = "#2D2B30",
+        woodDarkTop = "#2E2C31", windowTop = "#1E1D20",
+        style = { grain = false, shine = false, caps = false, doubleRule = false, numerals = "arabic", labelShadow = 0,
+            boldStamps = false, darkDialogs = true, shadows = true },
+    },
 }
--- The order and names Settings shows.
+-- The order and names Settings shows: the light themes first, then the dark ones.
 theme.themes = {
     { key = "ledger", label = "Ledger" },
-    { key = "slate", label = "Slate" },
-    { key = "midnight", label = "Midnight Ledger" },
     { key = "linen", label = "Linen" },
+    { key = "herbarium", label = "Herbarium" },
+    { key = "midnight", label = "Midnight Ledger" },
+    { key = "slate", label = "Slate" },
+    { key = "moonwell", label = "Moonwell" },
+    { key = "scarlet", label = "Scarlet" },
+    { key = "blacklotus", label = "Black Lotus" },
 }
 
 -- Colour tables are made once and filled in place, so anything that kept one sees the theme's value.
@@ -148,6 +289,19 @@ local function Fill(target, value)
     target[1], target[2], target[3], target[4] = tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, alpha
     return target
 end
+
+-- One colour of any theme, not just the one on screen (the first-time setup draws every theme).
+function theme.PaletteColor(key, name)
+    return Fill({}, PALETTES[key] and PALETTES[key][name] or PALETTES.ledger[name])
+end
+
+-- Colours only some themes have: a hairline round flat rollers, the upper shade of a surface that darkens downwards
+-- (theme.Surface), and standing names for side panels that are dark beside light rows.
+local OPTIONAL_COLORS = {
+    "rollerEdge", "rowTop", "rowStripeTop", "headerBandTop", "columnHeaderTop", "woodDarkTop", "windowTop",
+    "sideRed", "sideOrange", "sideYellow", "sideGreen",
+}
+
 theme.key = "ledger"
 theme.style = {}
 function theme.SetPalette(key)
@@ -162,7 +316,9 @@ function theme.SetPalette(key)
     colors.stampBisLine = Fill(colors.stampBisLine or {}, PALETTES[key].stampBisLine or PALETTES[key].stampBisFill
         or PALETTES.ledger.stampBisFill)
     for name, value in pairs(PALETTES[key].style) do theme.style[name] = value end
-    colors.rollerEdge = PALETTES[key].rollerEdge and Fill(colors.rollerEdge or {}, PALETTES[key].rollerEdge) or nil
+    for _, name in ipairs(OPTIONAL_COLORS) do
+        colors[name] = PALETTES[key][name] and Fill(colors[name] or {}, PALETTES[key][name]) or nil
+    end
     if theme.OnPaletteChanged then theme.OnPaletteChanged() end
 end
 theme.SetPalette("ledger")
@@ -314,6 +470,40 @@ function theme.Fill(frame, color, layer, sublevel)
     return texture
 end
 
+-- A surface in one of the theme's colours, by name. A theme with a "<name>Top" colour shades it from that at the top
+-- down to the colour itself; the others get a flat fill.
+function theme.Surface(frame, name, layer, sublevel)
+    local texture = theme.Fill(frame, colors[name], layer, sublevel)
+    if colors[name .. "Top"] then theme.SetGradient(texture, colors[name .. "Top"], colors[name]) end
+    return texture
+end
+
+-- A soft shadow along one inside edge of a frame, in themes with style.shadows. One still texture, so it costs nothing
+-- per frame. Clients without the ColorMixin form of SetGradient go without.
+function theme.Shadow(frame, edge, size, alpha, layer, sublevel)
+    if not theme.style.shadows or not CreateColor then return nil end
+    local texture = frame:CreateTexture(nil, layer or "BACKGROUND", nil, sublevel or 2)
+    texture:SetColorTexture(1, 1, 1, 1)
+    local dark, clear = CreateColor(0, 0, 0, alpha), CreateColor(0, 0, 0, 0)
+    -- SetGradient's colours run bottom to top, and left to right.
+    local first, second = clear, dark
+    if edge == "BOTTOM" or edge == "LEFT" then first, second = dark, clear end
+    if edge == "TOP" or edge == "BOTTOM" then
+        texture:SetPoint(edge .. "LEFT")
+        texture:SetPoint(edge .. "RIGHT")
+        texture:SetHeight(size)
+    else
+        texture:SetPoint("TOP" .. edge)
+        texture:SetPoint("BOTTOM" .. edge)
+        texture:SetWidth(size)
+    end
+    if not pcall(texture.SetGradient, texture, (edge == "TOP" or edge == "BOTTOM") and "VERTICAL" or "HORIZONTAL",
+        first, second) then
+        texture:Hide()
+    end
+    return texture
+end
+
 -- Parchment grain laid over a flat fill. Low alpha keeps the palette and adds the feel of paper or leather.
 function theme.Grain(frame, alpha, layer, sublevel)
     local texture = frame:CreateTexture(nil, layer or "BACKGROUND", nil, sublevel or 0)
@@ -348,7 +538,7 @@ function theme.Roller(frame)
         Cylinder(frame, colors.woodDark, colors.woodLight, "BACKGROUND", -3)
     else
         -- Flat themes: one plain bar, with a hairline along its edges where the theme has one.
-        theme.Fill(frame, colors.woodDark, "BACKGROUND", -3)
+        theme.Surface(frame, "woodDark", "BACKGROUND", -3)
         if colors.rollerEdge then
             for _, edge in ipairs({ "TOP", "BOTTOM" }) do
                 local line = frame:CreateTexture(nil, "BACKGROUND", nil, -1)
@@ -713,7 +903,7 @@ function theme.CreateDialog(parent, title, width, height)
     dialog:SetFrameStrata("DIALOG")
     dialog:SetFrameLevel(parent:GetFrameLevel() + 20)
     dialog:EnableMouse(true)
-    theme.Fill(dialog, colors.window)
+    theme.Surface(dialog, "window")
     theme.Border(dialog, colors.border, 2)
     dialog.title = theme.Label(dialog, "Heading", colors.accent)
     dialog.title:SetPoint("TOPLEFT", 16, -12)
@@ -721,6 +911,7 @@ function theme.CreateDialog(parent, title, width, height)
     local close = CreateFrame("Button", nil, dialog, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -2, -2)
     close:SetScript("OnClick", function() dialog:Hide() end)
+    dialog.close = close
     return dialog
 end
 

@@ -8,7 +8,7 @@ addon.categories = {
     -- Quest reward gear, one catalog per level range and one page per quest. Opens near your level, like dungeons.
     { name = "Quests", byLevel = true, sourceTitle = "Quests", otherLabel = "Other levels" },
     -- Collections are listed under headers (1.4.3). A catalog missing from every group goes under "Other" at the end.
-    { name = "Collections", groups = {
+    { name = "Collections", default = "DungeonSets", groups = {
         { label = "Gear sets", keys = { "DungeonSets", "TierSets", "ZGSets", "AQSets", "MiscSets" } },
         { label = "Special gear", keys = { "Legendarys", "WorldEpics", "ClassQuests" } },
         { label = "Collectibles", keys = { "Mounts", "Companions", "Tabards" } },
@@ -165,14 +165,12 @@ end
 function addon.ClearCatalogCache()
     globalSearchScan = nil
     tokenRewards, rewardTokens = nil, nil
+    if addon.collections then addon.collections.ClearCache() end
     for _, category in ipairs(addon.categories) do
         for _, collection in ipairs(category.collections or {}) do
-            collection.items, collection.sources = nil, nil
             collection.allClassItems, collection.allClassSources = nil, nil
-            collection.playerClass = nil
         end
         category.collections = nil
-        category.allItems = nil
         category.allClassInstanceItems = nil
     end
 end
@@ -268,55 +266,21 @@ local function ReadAllClassItems(collection)
     return items, sources
 end
 
-local function ReadCollectionItems(collection, allClasses, focusedItemID)
-    local items, sources = ReadAllClassItems(collection)
-    if allClasses then return items, sources end
-
-    local _, playerClass = UnitClass("player")
-    if not focusedItemID and collection.items and collection.playerClass == playerClass then
-        return collection.items, collection.sources
-    end
-
-    local visibleItems, visibleSources, visibleSourceIndices = {}, {}, {}
-    for _, item in ipairs(items) do
-        if item.id == focusedItemID or item.isTrash or addon.IsSetVisible(item, playerClass) then
-            visibleItems[#visibleItems + 1] = item
-            visibleSourceIndices[item.sourceIndex] = true
-        end
-    end
-    for _, source in ipairs(sources) do
-        if visibleSourceIndices[source.index] then visibleSources[#visibleSources + 1] = source end
-    end
-
-    if not focusedItemID then
-        collection.items, collection.sources, collection.playerClass = visibleItems, visibleSources, playerClass
-    end
-    return visibleItems, visibleSources
-end
-
-local function GetCollectionItems(collection, allClasses, focusedItemID)
-    local ok, items, sources = pcall(ReadCollectionItems, collection, allClasses, focusedItemID)
+-- Every item in a catalog, for all classes, and its sources. Views pick out what your class can use themselves.
+function addon.GetCollectionItems(collection)
+    local ok, items, sources = pcall(ReadAllClassItems, collection)
     if ok then return items, sources end
     return nil, nil, "The items for " .. collection.name .. " could not be read."
 end
 
-function addon.GetCollectionItems(collection, allClasses)
-    return GetCollectionItems(collection, allClasses)
-end
-
-function addon.GetFocusedCollectionItems(collection, itemID)
-    return GetCollectionItems(collection, false, itemID)
-end
-
-function addon.GetAllInstanceItems(category, collections, allClasses)
-    local cacheKey = allClasses and "allClassInstanceItems" or "allItems"
-    if category[cacheKey] then return category[cacheKey] end
+function addon.GetAllInstanceItems(category, collections)
+    if category.allClassInstanceItems then return category.allClassInstanceItems end
 
     -- One row per item: an item that drops in two places, or is also listed with its set, shows its real drop
     -- with "+1" beside it, and hovering lists every source (the same as search rows).
     local items, firstIssue, byItem = {}, nil, {}
     for _, collection in ipairs(collections) do
-        local entries, _, issue = addon.GetCollectionItems(collection, allClasses)
+        local entries, _, issue = addon.GetCollectionItems(collection)
         firstIssue = firstIssue or issue
         for _, entry in ipairs(entries or {}) do
             local seen = byItem[entry.id]
@@ -355,7 +319,7 @@ function addon.GetAllInstanceItems(category, collections, allClasses)
             items[seen.position] = row
         end
     end
-    if not firstIssue then category[cacheKey] = items end
+    if not firstIssue then category.allClassInstanceItems = items end
     return items, firstIssue
 end
 
@@ -416,7 +380,7 @@ function addon.IndexGlobalSearchStep()
         end
         local collection = scan.collections[scan.index]
         if collection then
-            local entries, _, issue = addon.GetCollectionItems(collection, true)
+            local entries, _, issue = addon.GetCollectionItems(collection)
             if entries then
                 scan.catalogs = scan.catalogs + 1
                 for _, entry in ipairs(entries) do AddSearchSource(scan, entry) end

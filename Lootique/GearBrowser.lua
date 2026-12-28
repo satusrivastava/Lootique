@@ -132,6 +132,14 @@ function addon.ClassUsesWeapon(subclass, classToken)
     return not classes or classes:find("|" .. classToken .. "|", 1, true) ~= nil
 end
 
+-- Whether a class can wear an armor type (an item subclass, such as 4 for plate or 6 for shields).
+function addon.ClassUsesArmor(subclass, classToken)
+    if not maxArmor[classToken] then return true end
+    if subclass >= 1 and subclass <= 4 then return subclass <= maxArmor[classToken] end
+    local classes = armorRestrictions[subclass]
+    return not classes or classes:find("|" .. classToken .. "|", 1, true) ~= nil
+end
+
 function addon.GetInventoryInfo(itemID)
     if inventoryByID[itemID] == nil then
         local knownID, _, _, equipLoc, icon, classID, subclass = GetItemInfoInstant(itemID)
@@ -205,11 +213,12 @@ local function IsGearRow(item)
     return addon.GetInventoryInfo(item.id).slots ~= nil or addon.IsGearToken(item.id)
 end
 
--- Gear, other drops and (when codex is given) recipes, each in the list's own order.
+-- Gear, other drops and (when codex is given) recipes, each in the list's own order. Mounts, companions and the like
+-- stay in one list.
 local function SplitDrops(items, codex)
     local gear, others, recipes = {}, {}, {}
     for _, item in ipairs(items) do
-        if IsGearRow(item) then
+        if IsGearRow(item) and not addon.collections.IsPlain(item) then
             gear[#gear + 1] = item
         elseif codex and codex.CraftForRecipe(item.id) then
             recipes[#recipes + 1] = item
@@ -220,12 +229,14 @@ local function SplitDrops(items, codex)
     return gear, others, recipes
 end
 
--- "Other drops" gets its heading unless everything listed is other drops.
+-- "Other drops" gets its heading unless everything listed is other drops. On a Collections page it says "Other items",
+-- or nothing where the items are all of a kind (mounts, holiday treats).
 local function AppendGearAndOther(out, gear, others, total)
     for _, item in ipairs(gear) do out[#out + 1] = item end
     if #others == 0 then return end
-    if #others < total then
-        out[#out + 1] = { isHeader = true, isSubHeader = true, title = "Other drops", count = #others }
+    if #others < total and not addon.collections.IsPlain(others[1]) then
+        out[#out + 1] = { isHeader = true, isSubHeader = true, count = #others,
+            title = others[1].category == "Collections" and "Other items" or "Other drops" }
     end
     for _, item in ipairs(others) do out[#out + 1] = item end
 end
@@ -276,7 +287,8 @@ function addon.AppendBossItems(out, items)
         for _, item in ipairs(partGear) do out[#out + 1] = item end
         for _, item in ipairs(partOthers) do out[#out + 1] = item end
     end
-    AppendRecipes(out, recipes, "drops")
+    -- A boss page needn't say where its recipes come from; a Collections page does.
+    AppendRecipes(out, recipes, #recipes > 0 and recipes[1].category == "Collections" and "list" or "drops")
     return out
 end
 
@@ -370,7 +382,7 @@ local function AddEntries(entries)
 end
 
 local function AddCollection(collection)
-    local entries, _, issue = addon.GetCollectionItems(collection, true)
+    local entries, _, issue = addon.GetCollectionItems(collection)
     if not entries then
         scan.failures = scan.failures + 1
         scan.firstIssue = scan.firstIssue or issue

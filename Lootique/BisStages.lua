@@ -167,7 +167,7 @@ function addon.GetStageGuideText(stageKey, guideKey)
 end
 
 -- Stage guide picks that no catalog lists, with the source shown for them.
-local OTHER, REWARD, WORLD, BOE = "Other sources", "Quest, vendor or world drop", "World drops", "Bind on Equip"
+local OTHER, WORLD, BOE = "Other sources", "World drops", "Bind on Equip"
 addon.stageOnlyItems = {
     { 1203, WORLD, BOE },
     { 1716, WORLD, BOE },

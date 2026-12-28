@@ -125,7 +125,7 @@ local SKINS = {
     lootique = {
         heading = theme.fonts.Heading, label = theme.fonts.Body, help = theme.fonts.Small, status = theme.fonts.Body,
         headingColor = colors.inkHeading, labelColor = colors.rowText, helpColor = colors.rowSecondary,
-        dimColor = colors.rowDivider, statusColor = colors.ink, ruleColor = { colors.ink[1], colors.ink[2], colors.ink[3], 0.35 },
+        dimColor = colors.rowDivider, statusColor = colors.ink, ruleColor = colors.ink, ruleAlpha = 0.35,
         plain = true,
     },
 }
@@ -153,7 +153,7 @@ local function NewLayout(content, skin)
         label:SetText(text)
         local rule = content:CreateTexture(nil, "ARTWORK")
         local color = skin.ruleColor
-        rule:SetColorTexture(color[1], color[2], color[3], color[4] or 1)
+        rule:SetColorTexture(color[1], color[2], color[3], skin.ruleAlpha or color[4] or 1)
         rule:SetHeight(1)
         rule:SetPoint("LEFT", label, "RIGHT", 8, 0)
         rule:SetPoint("RIGHT", content, "RIGHT", -LEFT, 0)
@@ -322,7 +322,7 @@ end
 
 -- Every option on these pages, cleared by Reset settings. Lists, filters and Browser pages are not here.
 local SETTING_KEYS = {
-    "showMinimapButton", "openInstance", "minimapAngle", "windowScale", "windowCenter", "windowSize", "textSize", "theme", "font",
+    "showMinimapButton", "openInstance", "minimapAngle", "windowScale", "windowCenter", "windowSize", "lockWindow", "closeOnEscape", "textSize", "theme", "font",
     "tooltipLine", "tooltipAlts", "tooltipRank", "guideStamps", "pvpStamps", "pvpNotes", "schoolNotes",
     "autoAcquired",
     "dropAlert", "alertSound", "alertSoundKey", "instanceReminder",
@@ -360,9 +360,19 @@ local function BuildSettings(content, skin)
     layout:Heading("Display")
     layout:Check("Show minimap button", "Left-click opens the Browser, Ctrl-click your wish list, right-click"
         .. " these settings. Drag it to move it.", "showMinimapButton", true, UpdateMinimapVisibility)
-    layout:Check("Open on the dungeon or raid you're in", "Opening Lootique inside a dungeon or raid shows that"
-        .. " place's loot, on the wing you're in. Only the first time in each place, so pages you pick stay put.",
+    layout:Check("Open on the dungeon or raid you're in", "The minimap button and /lq show that place's loot, on the"
+        .. " wing you're in. Only the first time in each place, so pages you pick stay put.",
         "openInstance", true)
+    layout:Check("Lock the window", "Stops the Lootique window from being dragged or resized by accident.",
+        "lockWindow", false, addon.ApplyWindowLock)
+    layout:Check("Close with Esc", "Pressing Esc closes the Lootique window.", "closeOnEscape", true,
+        addon.ApplyCloseOnEscape)
+    layout:Label("Keybind", LEFT + 4)
+    local keybind = layout:Label("", LEFT + 110)
+    table.insert(layout.refreshers, function() keybind:SetText(addon.GetToggleKeyText() or "Not set") end)
+    layout:Space(24)
+    layout:Help("Opens and closes Lootique where you last left it. Change it in the game's Options, under"
+        .. " Keybindings > Lootique.")
     -- Theme and font: picked from a list. A new theme needs a reload, so it asks first.
     layout:Label("Theme", LEFT + 4)
     local themePicker = Dropdown(content, 170, function()
@@ -382,8 +392,8 @@ local function BuildSettings(content, skin)
     themePicker:SetPoint("TOPLEFT", LEFT + 110, layout.y)
     table.insert(layout.refreshers, themePicker.Update)
     layout:Space(30)
-    layout:Help("Ledger is the original parchment look. Slate (dark) and Linen (light) are plain and calm on the eyes,"
-        .. " and Midnight Ledger keeps the ledger's style on dark leather. Switching reloads your interface.")
+    layout:Help("Ledger is the original parchment look, Linen is plain and light, and Herbarium is green. The others"
+        .. " are dark, and Black Lotus is the darkest. Switching reloads your interface.")
     layout:Label("Font", LEFT + 4)
     local fontPicker = Dropdown(content, 170, function()
         local key = addon.GetFont()
@@ -614,6 +624,8 @@ local function RegisterPopups()
             addon.SetTextSize(1)
             addon.ApplyFont()
             addon.ResetWindowPosition()
+            addon.ApplyWindowLock()
+            addon.ApplyCloseOnEscape()
             PositionMinimapButton()
             UpdateMinimapVisibility()
             addon.UpdateAlertEvents()
@@ -677,7 +689,7 @@ end
 -- into `parent` (the window's page frame). Rebuild lays it out again after a Text size change, since its spacing
 -- follows the text.
 function addon.CreateSettingsPage(parent)
-    theme.Fill(parent, colors.row, "BACKGROUND", -1)
+    theme.Surface(parent, "row", "BACKGROUND", -1)
     theme.Grain(parent, 0.25, "BACKGROUND", 0)
     local footer = CreateFrame("Frame", nil, parent)
     footer:SetPoint("BOTTOMLEFT")

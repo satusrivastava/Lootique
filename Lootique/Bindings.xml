@@ -1,0 +1,6 @@
+<Bindings>
+    <!-- Options > Keybindings > Lootique. Setup.lua names it and gives it Ctrl+Shift+B the first time. -->
+    <Binding name="LOOTIQUE_TOGGLE" category="BINDING_HEADER_LOOTIQUE">
+        Lootique_Toggle()
+    </Binding>
+</Bindings>
